@@ -123,12 +123,15 @@ def disk_sections(data):
                     ('phy-sec', 'Физический сектор, байт')])
                 if node.get('type') == 'disk' and node.get('rota') is not None:
                     rows.append('Вращающийся носитель по данным драйвера: ' + ('да' if node['rota'] else 'нет'))
-                rows.append('Запись разрешена драйвером: ' + ('нет' if node.get('ro') else 'да'))
-                mounts = [item for item in node.get('mountpoints', []) if item]
-                rows.append('Смонтирован: ' + (', '.join(mounts) if mounts else 'нет'))
+                readonly = node.get('ro')
+                rows.append('Запись разрешена драйвером: ' +
+                            ('нет' if readonly in (True, 1) else 'да' if readonly in (False, 0) else 'неизвестно'))
+                known = isinstance(node.get('mountpoints'), list)
+                mounts = [item for item in node['mountpoints'] if item] if known else []
+                rows.append('Смонтирован: ' + (', '.join(mounts) if mounts else 'нет' if known else 'неизвестно'))
                 if node.get('fsavail') is not None:
                     rows.append('Свободно в смонтированной файловой системе: ' + size(node['fsavail']))
-                if not mounts and node.get('fstype'):
+                if known and not mounts and node.get('fstype'):
                     rows.append('Свободное место здесь не определяется: файловая система не смонтирована.')
                 sections.append((f"{path}: {node.get('model') or node.get('label') or node.get('fstype') or kinds.get(node.get('type'), '')}, {size(node.get('size'))}", rows))
             visit(node.get('children', []), path)

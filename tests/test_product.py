@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from jobs import Job
 from interface import UI, OpenPower
 from inventory import memory_sections, cpu_sections, disk_sections, report_job
-from file_worker import checked_path, listing, plan
+from file_worker import checked_path, compatible_name, listing, plan
 from files import mount_options, worker, copy_job, Volume
 from wifi import access_points, connect_job, scan_job
 from network import target_job
@@ -77,6 +77,68 @@ Memory Device
 
 
 class FileTests(unittest.TestCase):
+    def test_btrfs_subvolume_source_is_compared_as_a_device(self):
+        volume = Volume(SimpleNamespace(path='/dev/test', fstype='btrfs'), '/dev/usb')
+        job = Job('open', None)
+        def findmnt(command, **kwargs):
+            source = '/dev/test' if '--nofsroot' in command else '/dev/test[/@]'
+            return 0, json.dumps({'filesystems': [{'source': source, 'options': 'ro,subvol=/@'}]})
+        with patch.object(job, 'command', side_effect=findmnt):
+            volume.verify(job)
+        for source, options in (('/dev/other', 'ro'), ('/dev/test', 'rw')):
+            with self.subTest(source=source, options=options), patch.object(job, 'command',
+                    return_value=(0, json.dumps({'filesystems': [{'source': source, 'options': options}]}))):
+                with self.assertRaises(RuntimeError):
+                    volume.verify(job)
+
+    def test_windows_reserved_device_names_and_invalid_encoding_are_rejected(self):
+        for name in ('COM¹.log', 'com²', 'LpT³.md', 'NUL .txt', 'bad\udcff'):
+            with self.subTest(name=name):
+                self.assertFalse(compatible_name(name))
+        for name in ('COM10.txt', 'LPT²notes', 'Пример.txt', '.profile'):
+            with self.subTest(name=name):
+                self.assertTrue(compatible_name(name))
+
+    def test_worker_accepts_names_that_look_like_options(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            job = Job('worker', None)
+            (root / '--windows').write_text('текст', encoding='utf-8')
+            self.assertEqual(worker(job, 'text', root, '--windows')['lines'], ['текст'])
+            (root / '--offset').mkdir()
+            (root / '--offset' / 'abc').touch()
+            self.assertEqual(worker(job, 'list', root, '--offset', ['--offset', '0'])['total'], 1)
+            self.assertEqual(worker(job, 'plan', root, '--offset', ['--windows'])['files'], 1)
+
+    def test_copy_verifies_large_timestamp_only_differences_and_catches_late_data_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            volume = SimpleNamespace(device=Mock(), live_disk='/dev/usb', root=root, verify=Mock())
+            for damaged in (False, True):
+                job = Job('copy', None)
+                def command(args, **kwargs):
+                    if '--dry-run' in args:
+                        self.assertFalse(kwargs.get('capture_output', True))
+                        for _ in range(12000):
+                            kwargs['on_line']('.f..t...... Original name.txt')
+                        if damaged:
+                            kwargs['on_line']('>fc.t...... Damaged.txt')
+                    return 0, ''
+                with self.subTest(damaged=damaged), patch('files.check_device'), \
+                        patch('files.medium_info', return_value=('/dev/usb1', 'exfat')), \
+                        patch('files.worker', return_value={'bytes': 1, 'files': 1, 'skipped': 0, 'directory': True}), \
+                        patch('files.shutil.disk_usage', return_value=SimpleNamespace(free=2**30)), \
+                        patch('files.destination', return_value=contextlib.nullcontext(root / 'out')), \
+                        patch.object(job, 'command', side_effect=command):
+                    copy = copy_job(volume, Path('.'), root)
+                    if damaged:
+                        with self.assertRaisesRegex(RuntimeError, 'различия'):
+                            copy(job)
+                        self.assertEqual(job.attachments['copy-differences.txt'], '>fc.t...... Damaged.txt\n')
+                    else:
+                        copy(job)
+                        self.assertIn('проверены', job.result)
+
     def test_missing_or_writable_mount_stops_before_copy(self):
         volume = Volume(SimpleNamespace(path='/dev/test'), '/dev/usb')
         job = Job('copy', None)

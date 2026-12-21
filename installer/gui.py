@@ -63,6 +63,7 @@ QPushButton#install:hover { background: #084b52; }
 QPushButton:disabled { background: #e7ebee; color: #596873; border-color: #a8b4bc; }
 QPushButton#install:disabled, QComboBox:disabled { background: #e7ebee; color: #596873; border-color: #a8b4bc; }
 QPushButton:focus, QComboBox:focus, QPlainTextEdit:focus, QTextBrowser:focus, QTableWidget:focus, QLineEdit:focus, QCheckBox:focus, QProgressBar:focus { border: 3px solid #1766ae; }
+QPushButton#install:focus { border: 3px solid #112438; background: #e0edf2; color: #112438; }
 QProgressBar { border: 1px solid #8297a7; border-radius: 4px; background: white; color: #163448; text-align: center; min-height: 23px; }
 QProgressBar::chunk { background: #9cd4d5; }
 '''
@@ -147,9 +148,9 @@ class MainWindow(QMainWindow):
         self.install = self.button('Установить', lambda: self.start_action('install'), 'Установить FlashOS с удалением всех данных')
         self.install.setObjectName('install')
         self.verify = self.button('Проверить', lambda: self.start_action('verify'), 'Проверить файлы установленной FlashOS')
-        self.format = self.button('Форматировать', lambda: self.start_action('format'), 'Удалить все данные и создать обычную USB-флешку')
+        self.format = self.button('Форматировать', lambda: self.start_action('format'), 'Форматировать — удалить все данные и создать обычную USB-флешку')
         self.iso = self.button('Открыть iso', self.open_iso, 'Открыть папку ISO выбранной флешки')
-        self.components = self.button('Состав EXE', self.show_components, 'Программы, версии и лицензии')
+        self.components = self.button('Состав EXE', self.show_components, 'Состав EXE — программы, версии и лицензии')
         self.help = self.button('Справка', self.show_help, 'Справка, F1')
         self.action_buttons = [self.install, self.verify, self.format, self.iso, self.components, self.help]
         options_layout.addLayout(self.actions_grid)
@@ -235,7 +236,7 @@ class MainWindow(QMainWindow):
             self.centralWidget().ensureWidgetVisible(widget, 12, 12)
 
     def reflow(self):
-        columns = 3 if self.width() >= 800 else 2
+        columns = 3 if self.width() >= 800 else 2 if self.width() >= 540 else 1
         if columns == self._layout_columns:
             return
         self._layout_columns = columns
@@ -247,7 +248,7 @@ class MainWindow(QMainWindow):
                 self.options_grid.addWidget(widget, 0, column)
         else:
             for i, widget in enumerate((self.style_label, self.style, self.fs_label, self.filesystem)):
-                self.options_grid.addWidget(widget, i // 2, i % 2)
+                self.options_grid.addWidget(widget, i // columns, i % columns)
         for i, button in enumerate(self.action_buttons):
             self.actions_grid.addWidget(button, i // columns, i % columns)
 
@@ -263,7 +264,8 @@ class MainWindow(QMainWindow):
     def selected_changed(self):
         disk = self.selected()
         if not disk:
-            self.details.snapshot('Выберите флешку в списке. Внутренние диски не предлагаются.')
+            # Losing a target invalidates even a focused snapshot of that device.
+            self.details.snapshot('Выберите флешку в списке. Внутренние диски не предлагаются.', force=True)
         else:
             volumes = ', '.join(v['letter'] + ': ' + (v['label'] or 'без метки') + ' ' + v['filesystem'] for v in disk['volumes'])
             free = sum(v['free'] for v in disk['volumes']) / 1024**3
@@ -274,7 +276,10 @@ class MainWindow(QMainWindow):
             button.setEnabled(bool(disk) and not self.busy)
 
     def start_scan(self):
-        if self.closing or self.busy or QApplication.activeModalWidget() or self.drives.view().isVisible() or (self.scan and self.scan.isRunning()):
+        modal = QApplication.activeModalWidget()
+        if modal and (not isinstance(modal, ConfirmErase) or modal.parent() is not self):
+            return
+        if self.closing or self.busy or self.drives.view().isVisible() or self.scan is not None:
             return
         self.scan = ScanThread(self)
         self.scan.result.connect(self.scanned)
@@ -287,15 +292,25 @@ class MainWindow(QMainWindow):
         self.scan = None
 
     def scanned(self, disks):
-        if self.busy or QApplication.activeModalWidget() or self.drives.view().isVisible():
+        modal = QApplication.activeModalWidget()
+        if self.busy or self.drives.view().isVisible():
             return
+        if modal:
+            if not isinstance(modal, ConfirmErase) or modal.parent() is not self:
+                return
+            # Keep polling during confirmation without changing the displayed target.
+            if any(d['bus'] == 'USB' and fingerprint(d) == self.drives.currentData()
+                   and not unavailable_reason(d, modal.action, modal.style_name, modal.filesystem) for d in disks):
+                return
+            modal.reject()
+        had_error = bool(self.scan_error)
         self.scan_error = ''
         selected = self.drives.currentData()
         usb = [d for d in disks if d['bus'] == 'USB']
         old = [(fingerprint(d), disk_label(d)) for d in self.disks]
         self.disks = usb
         self.summary.setText(f'USB-накопителей: {len(usb)}. Внутренние диски скрыты. Система в комплекте: {SYSTEM_VERSION}.')
-        if not self.scanned_once or old != [(fingerprint(d), disk_label(d)) for d in usb]:
+        if had_error or not self.scanned_once or old != [(fingerprint(d), disk_label(d)) for d in usb]:
             self.drives.blockSignals(True)
             self.drives.clear()
             self.drives.addItem('Выберите USB-накопитель' if usb else 'USB-накопители не найдены', None)
@@ -307,12 +322,29 @@ class MainWindow(QMainWindow):
             self.drives.blockSignals(False)
         self.scanned_once = True
         self.selected_changed()
+        if selected and self.selected() is None:
+            self.announce('Выбранная флешка отключена или изменилась. Выберите накопитель заново.', explicit=True)
 
     def scan_failed(self, message):
+        if self.busy or self.closing:
+            return
+        message = message or 'Ошибка поиска USB-накопителей'
+        modal = QApplication.activeModalWidget()
+        if isinstance(modal, ConfirmErase) and modal.parent() is self:
+            modal.reject()
+        # A previous inventory is not a reliable target after a failed rescan.
+        self.disks = []
+        self.scanned_once = True
+        self.drives.blockSignals(True)
+        self.drives.clear()
+        self.drives.addItem('Ошибка поиска. Нажмите F5', None)
+        self.drives.blockSignals(False)
+        self.selected_changed()
         self.summary.setText('Не удалось обновить список USB-накопителей. Нажмите F5 для повторной попытки.')
         if message != self.scan_error:
             self.append_log(message)
             self.scan_error = message
+            self.announce(self.summary.text(), explicit=True)
 
     def start_action(self, action):
         disk = self.selected()
@@ -328,6 +360,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, TITLE, 'Для операции нужны права администратора. Закройте установщик и запустите его от имени администратора.')
             return
         if action != 'verify' and ConfirmErase(disk, action, style, filesystem, self).exec() != QDialog.Accepted:
+            return
+        if self.selected() is None or identity(self.selected()) != identity(disk):
+            QMessageBox.warning(self, TITLE, 'Выбор флешки изменился. Обновите список клавишей F5 и выберите её заново.')
             return
         request = dict(action=action, target=identity(disk), style=style, filesystem=filesystem, erase_confirmed=action != 'verify')
         try:

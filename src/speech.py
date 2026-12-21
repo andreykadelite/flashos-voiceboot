@@ -238,11 +238,17 @@ class Speech:
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         self.processes.append(player)
                         voice.stdout.close()
-                        voice.stdin.write(text.encode('utf-8'))
-                        voice.stdin.close()
+                        input_failed = False
+                        try:
+                            voice.stdin.write(text.encode('utf-8'))
+                            voice.stdin.close()
+                        except BrokenPipeError:
+                            # A synthesizer may fail before it reads stdin. Treat
+                            # this like its nonzero exit, not a bad PipeWire sink.
+                            input_failed = True
                     for process in (voice, player):
                         process.wait(timeout=max(0.1, deadline - time.monotonic()))
-                    if voice.returncode and self.voice != 'espeak' and not self.fallback_voice:
+                    if (input_failed or voice.returncode) and voice_command[0] == 'RHVoice-test':
                         with self.lock:
                             if generation != self.generation:
                                 return
@@ -250,7 +256,7 @@ class Speech:
                         attempted.discard(output.name)
                         text = 'Включён резервный голос. ' + text
                         continue
-                    if voice.returncode or player.returncode:
+                    if input_failed or voice.returncode or player.returncode:
                         raise OSError('Speech player failed')
                     with self.lock:
                         if generation == self.generation:
@@ -282,7 +288,10 @@ class Speech:
                                 pass
                             for stream in (process.stdin, process.stdout):
                                 if stream is not None and not stream.closed:
-                                    stream.close()
+                                    try:
+                                        stream.close()
+                                    except OSError:
+                                        pass
                     with self.lock:
                         if generation == self.generation:
                             self.processes = []

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from graphical import GraphicalScreen
+from menu import MAIN_MENU
 import curses
 from PIL import ImageGrab
 
@@ -19,9 +20,8 @@ try:
         screen.root.update()
         screen.root.focus_force()
         screen.root.update()
-        rows = ['1. Запустить систему', '2. Инструменты', '3. Диагностика', '4. Питание',
-                '5. Настройки голоса', '6. Справка']
-        screen.render('Главное меню', rows, 1, 'Громкость 75%.')
+        rows = [f'{i}. {item[0]}' for i, item in enumerate(MAIN_MENU, 1)]
+        screen.render('Главное меню', rows, 3, 'Громкость 75%.', detail=MAIN_MENU[3][2])
         screen.root.update()
         path = project / f'dist/graphical-{width}x{height}.png'
         ImageGrab.grab(bbox=(0, 0, width, height), xdisplay=os.environ['DISPLAY']).save(path)
@@ -42,8 +42,10 @@ try:
         screen.activate(SimpleNamespace(x=width // 2, y=30))
         screen.activate(SimpleNamespace(x=1, y=screen.regions[1][0] + 5))
         assert not screen.queue, 'Blank area activated confirmation'
-        screen.activate(SimpleNamespace(x=width // 2, y=screen.regions[1][0] + 5))
-        assert list(screen.queue) == [('row', screen.pointer_title, 1, True)]
+        target = SimpleNamespace(x=width // 2, y=screen.regions[1][0] + 5)
+        screen.click(target)
+        screen.activate(target)
+        assert list(screen.queue) == [('row', screen.pointer_title, 1, False), ('row', screen.pointer_title, 1, True)]
         screen.queue.clear()
         ImageGrab.grab(bbox=(0, 0, width, height), xdisplay=os.environ['DISPLAY']).save(project / f'dist/graphical-confirm-{width}.png')
     (project / 'dist/graphical-verification.json').write_text(json.dumps(results, indent=2))

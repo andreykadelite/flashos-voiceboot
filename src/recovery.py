@@ -31,7 +31,7 @@ def image_path(medium, relative):
 
 def read_manifest(image):
     path = image.with_name(MANIFEST)
-    if path.is_symlink() or path.stat().st_size > 16384:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
         raise ValueError('Недопустимый паспорт образа.')
     with path.open(encoding='utf-8') as stream:
         content = stream.read(16385)
@@ -48,7 +48,8 @@ def read_manifest(image):
         type(data.get('image_bytes')) is not int or data['image_bytes'] <= 0 or
         type(data.get('filesystem_bytes')) is not int or not 0 < data['filesystem_bytes'] <= data['source_bytes'] or
         type(data.get('map_bytes')) is not int or data['map_bytes'] <= 0 or
-        any(not re.fullmatch('[0-9a-f]{64}', str(data.get(key, ''))) for key in ('sha256', 'map_sha256', 'used_sha256'))):
+        any(not isinstance(data.get(key), str) or not re.fullmatch('[0-9a-f]{64}', data[key])
+            for key in ('sha256', 'map_sha256', 'used_sha256'))):
         raise ValueError('Паспорт образа неполон или имеет неизвестный формат.')
     if any(not isinstance(data.get(key), str) for key in ('created', 'model')):
         raise ValueError('В паспорте образа отсутствуют дата или модель устройства.')
@@ -140,6 +141,7 @@ def backup_job(device, live, medium):
                 '-L', str(folder / 'domain.log')], timeout=3600, log_output=False, resource='storage')
             extent = map_extent(block_map, device.size)
             reference = used_digest(job, block_map, device.path, extent)
+            check_device(device, live, unmounted=True)
             job.command(['partclone.' + ENGINES[device.fstype], '-c', '-s', device.path, '-o', str(image),
                 '-L', str(folder / 'partclone.log'), '-f', '2', '-B'], timeout=7*24*3600,
                 on_line=progress(job, 'Создание образа'), log_output=False, resource='storage', capture_output=False)
@@ -150,6 +152,7 @@ def backup_job(device, live, medium):
             if image_extent(job, image) != extent:
                 raise ValueError('Размер файловой системы в образе и карте отличается.')
             checksum = digest(job, image, length)
+            check_device(device, live, unmounted=True)
             if used_digest(job, block_map, device.path, extent) != reference:
                 raise ValueError('Исходные данные изменились во время копирования. Образ не подтверждён.')
             job.command(['sync', '-f', str(image)], timeout=120, resource='storage')
@@ -178,7 +181,7 @@ def verify_image(job, medium, relative, live):
     if digest(job, block_map, data['map_bytes']) != data['map_sha256']:
         raise ValueError('Карта блоков повреждена. Запись запрещена.')
     from restore_verify import ranges
-    if not sum(1 for _ in ranges(block_map, data['filesystem_bytes'])):
+    if not sum(1 for _ in ranges(block_map, data['filesystem_bytes'], job.check)):
         raise ValueError('Карта блоков пуста.')
     if digest(job, image, data['image_bytes']) != data['sha256']:
         raise ValueError('SHA256 не совпадает. Образ повреждён или изменён. Запись запрещена.')
@@ -206,13 +209,16 @@ def restore_job(relative, device, live, medium):
             job.log('Целевой раздел: ' + device.title + '. ' + device.details)
             job.log('После начала записи отмена оставляет раздел частично восстановленным.')
             job.cancel_result = 'Восстановление остановлено. Целевой раздел может быть записан частично. Не загружайте его; повторите восстановление из проверенного образа.'
-            job.command(['partclone.restore', '-s', str(image), '-O', device.path, '-L', '/dev/null', '-f', '2', '-B'],
-                timeout=7*24*3600, on_line=progress(job, 'Восстановление'), log_output=False, resource='storage', capture_output=False)
-            job.command(['blockdev', '--flushbufs', device.path], timeout=120, resource='storage')
-            # Re-read the written used blocks, checking them against the source image's checksums.
-            job.update('Повторное чтение восстановленных данных.')
-            if used_digest(job, image.with_name('blocks.map'), device.path, data['filesystem_bytes']) != data['used_sha256']:
-                raise RuntimeError('Запись завершилась, но данные на целевом разделе отличаются от исходных. Восстановление не подтверждено.')
+            try:
+                job.command(['partclone.restore', '-s', str(image), '-O', device.path, '-L', '/dev/null', '-f', '2', '-B'],
+                    timeout=7*24*3600, on_line=progress(job, 'Восстановление'), log_output=False, resource='storage', capture_output=False)
+                job.command(['blockdev', '--flushbufs', device.path], timeout=120, resource='storage')
+                job.update('Повторное чтение восстановленных данных.')
+                if used_digest(job, image.with_name('blocks.map'), device.path, data['filesystem_bytes']) != data['used_sha256']:
+                    raise RuntimeError('Данные на целевом разделе отличаются от исходных.')
+            except (OSError, RuntimeError, ValueError) as error:
+                raise RuntimeError('Восстановление не подтверждено. Раздел мог быть записан частично. '
+                                   'Не загружайте его до успешной проверки. ' + str(error)) from error
             job.result = 'Раздел восстановлен. Записанные блоки повторно прочитаны и совпадают с образом. UUID файловой системы скопирован из образа.'
             try:
                 code, detail = job.command(['udevadm', 'trigger', '--action=change', '--settle',

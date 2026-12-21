@@ -1,4 +1,5 @@
 """Speaking utilities and fixed Debian application accessibility preferences."""
+import curses
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import uuid
 
 from store_client import result_json
 from store_preferences import DEFAULTS
+from settings import MENU_SCALES
 from orca_settings import VOICES as ORCA_VOICES, DEFAULTS as ORCA_DEFAULTS, flashos_defaults
 import pointer_settings as pointer
 
@@ -124,6 +126,7 @@ class Utilities:
                  ('Настройки экранного диктора Orca — голос и речь', 'orca'),
                  ('Доступность — курсор, мышь и тачпад', 'pointer'),
                  ('Настройки терминала с озвучкой', 'terminal'),
+                 ('Экран FlashOS — размер текста и контраст меню', 'display'),
                  ('Как пользоваться утилитой настроек', 'help')], prompt=True)
             if selection is None:
                 return
@@ -135,9 +138,35 @@ class Utilities:
                 self.orca()
             elif selection == 'pointer':
                 self.pointer()
+            elif selection == 'display':
+                self.display()
             elif selection == 'terminal':
                 from terminal import launch
                 launch(self.ui, self.ui.state_root, preferences=True)
+
+    def display(self):
+        while True:
+            data = self.ui.settings.data
+            scale = data.get('menu_scale', 100)
+            contrast = 'включён' if data.get('menu_contrast') else 'выключен'
+            selection = self.ui.choose('Экран FlashOS', [
+                (f'Текст меню — {scale} процентов', 'scale', 'F11 переключает размер в графическом меню.'),
+                ('Высокий контраст — ' + contrast, 'contrast', 'F12 переключает светлое и контрастное оформление.'),
+                ('Вернуть стандартный размер и светлый фон', 'reset')],
+                'Эти параметры действуют только в графическом меню FlashOS. Терминал и приложения настраиваются отдельно.',
+                prompt=True, shortcuts={curses.KEY_F11: 'next_scale', curses.KEY_F12: 'contrast'})
+            if selection is None:
+                return
+            if selection == 'scale':
+                value = self.ui.choose('Размер текста меню', [(f'{n} процентов', n) for n in MENU_SCALES])
+                if value:
+                    self.ui.set_display(scale=value)
+            elif selection == 'next_scale':
+                self.ui.set_display(scale=MENU_SCALES[(MENU_SCALES.index(scale) + 1) % len(MENU_SCALES)])
+            elif selection == 'contrast':
+                self.ui.set_display(contrast=not self.ui.settings.data.get('menu_contrast'))
+            elif selection == 'reset':
+                self.ui.set_display(scale=100, contrast=False)
 
     def pointer(self):
         self.ui.speak_wait('Курсор, мышь и тачпад. ' + pointer.HELP, title='Указатель и устройства ввода')

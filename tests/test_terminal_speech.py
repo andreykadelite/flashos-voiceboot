@@ -80,6 +80,52 @@ class TerminalSpeechTests(unittest.TestCase):
                 self.assertEqual(queue.paused, paused)
                 self.assertEqual(self.speech.calls[-1], 'a')
 
+    def test_discard_input_echo_silences_draft_and_keeps_command_output(self):
+        self.queue.echo('a')
+        self.queue.tick()
+        self.queue.echo('b')
+        self.queue.enqueue_output('Pending output')
+        self.queue.discard_echo()
+        self.assertTrue(self.speech.completion.is_set())
+        self.queue.speak('Команда: ab', priority=True)
+        self.drain()
+        self.assertEqual(self.speech.calls, ['a', 'Команда: ab', 'Pending output'])
+
+    def test_discarding_echo_never_stops_shared_speech(self):
+        self.queue.echo('a')
+        self.queue.tick()
+        self.speech.say('External speech')
+        self.queue.discard_echo()
+        self.assertFalse(self.speech.completion.is_set())
+        self.assertEqual(self.speech.stops, 0)
+
+    def test_temporary_speech_and_dismissal_preserve_automatic_reading_state(self):
+        for paused in (False, True):
+            for stopped in (False, True):
+                with self.subTest(paused=paused, stopped=stopped):
+                    queue = TerminalSpeech(self.speech)
+                    if paused:
+                        queue.pause()
+                    if stopped:
+                        queue.stop()
+                    queue.speak('Справка', priority=True, resume=False)
+                    queue.tick()
+                    self.assertEqual(self.speech.calls[-1], 'Справка')
+                    queue.speak('Ещё справка', resume=False)
+                    queue.clear()
+                    self.assertTrue(self.speech.completion.is_set())
+                    self.assertEqual(queue.pending_count, 0)
+                    self.assertEqual(queue.paused, paused)
+                    self.assertEqual(queue.stopped, stopped)
+                    self.assertEqual(queue.enqueue_output('New output'), not (paused or stopped))
+
+    def test_quick_dialog_navigation_drops_stale_focus_but_preserves_output(self):
+        self.queue.enqueue_output('New output')
+        self.queue.feedback('Old field')
+        self.queue.feedback('Current field')
+        self.drain()
+        self.assertEqual(self.speech.calls, ['Current field', 'New output'])
+
     def drain(self, queue=None):
         queue = queue or self.queue
         for _ in range(200):

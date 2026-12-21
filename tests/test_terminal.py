@@ -1,4 +1,5 @@
 """Terminal boundaries and real Bash/Readline integration without physical disks."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,16 @@ class ShellSessionTests(unittest.TestCase):
         self.session.close()
         self.assertFalse(path.exists())
         self.assertEqual(sibling.read_text(), 'user data')
+
+    def test_cleanup_retries_late_prompt_file_but_not_unrelated_errors(self):
+        with mock.patch.object(self.session.temporary, 'cleanup',
+                               side_effect=[OSError(errno.ENOTEMPTY, 'late prompt'), None]) as clean:
+            self.session.close()
+            self.assertEqual(clean.call_count, 2)
+        with mock.patch.object(self.session.temporary, 'cleanup', side_effect=PermissionError) as clean:
+            with self.assertRaises(PermissionError):
+                self.session.close()
+            clean.assert_called_once()
 
     def test_environment_removes_shell_injection_and_keeps_history_off_usb(self):
         environment = {'HOME': '/mnt/usb/home', 'HISTFILE': '/mnt/usb/history', 'LANG': 'ru_RU.UTF-8',
@@ -169,6 +180,7 @@ class TerminalLauncherTests(unittest.TestCase):
         argv = spawn.call_args.args[0]
         self.assertEqual(argv[argv.index('--state-root') + 1], str(self.ui.state_root))
         self.assertIn('--preferences', argv)
+        self.ui.speech.say.assert_called_once_with('Терминал закрыт. Утилиты.')
 
     def test_production_launch_is_cgroup_scoped_and_restores_menu(self):
         environment = {'DISPLAY': ':7', 'XAUTHORITY': '/run/display/auth', 'PIPEWIRE_REMOTE': 'pipewire-0'}
@@ -401,6 +413,14 @@ class BashReadlineTests(unittest.TestCase):
         self.assertEqual(self.bash.run(command), command)
         self.assertIn(b'\n__EXECUTED__\n', self.bash.output)
         self.assertIsNone(self.session.command())
+
+    def test_control_characters_in_directory_names_are_displayed_and_reported_as_text(self):
+        (Path(self.folder.name) / 'line\nbreak\tend\x1b').mkdir()
+        self.bash.run(r"cd $'line\nbreak\tend\e'")
+        prompt = self.session.prompt_text()
+        self.assertIn(r'line\nbreak\tend', prompt)
+        self.assertTrue(prompt.isprintable())
+        self.assertTrue(self.bash.output.endswith(prompt.encode()), self.bash.output)
 
     def test_history_up_executes_and_reports_recalled_command(self):
         command = "printf '__HISTORY__\\n'"

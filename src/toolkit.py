@@ -129,25 +129,35 @@ def devices(live_disk, kind=None):
 
 def check_device(device, live_disk, unmounted=False):
     current = next((item for item in devices(live_disk) if item.path == device.path), None)
-    if current is None or (current.size, current.identity, current.serial, current.fstype, current.fingerprint) != (
-            device.size, device.identity, device.serial, device.fstype, device.fingerprint):
+    if current is None or any(getattr(current, key) != getattr(device, key) for key in
+                              ('kind', 'disk', 'size', 'identity', 'serial', 'fstype', 'fingerprint')):
         raise ValueError('Устройство изменилось. Выберите его заново.')
-    if not stat.S_ISBLK(os.stat(device.path).st_mode):
+    info = os.stat(device.path)
+    if not stat.S_ISBLK(info.st_mode):
         raise ValueError('Ожидалось блочное устройство')
+    if f'{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}' != device.identity:
+        raise ValueError('Устройство изменилось. Выберите его заново.')
     if unmounted:
-        assert_unused(device.path)
+        assert_unused(device.path, device.identity)
     return current
 
 
-def assert_unused(path):
+def assert_unused(path, identity=None):
     data = json.loads(subprocess.check_output(['lsblk', '--tree', '-J', '-p', '-o',
-        'PATH,TYPE,MOUNTPOINTS', path], text=True, timeout=5))
+        'PATH,MAJ:MIN,TYPE,MOUNTPOINTS', path], text=True, timeout=5))
+    roots = data['blockdevices']
+    if (len(roots) != 1 or roots[0].get('path') != path or
+            (identity is not None and roots[0].get('maj:min') != identity)):
+        raise ValueError('Не удалось подтвердить выбранное устройство. Обновите список.')
     def used(node):
-        holders = Path('/sys/class/block', Path(node['path']).name, 'holders')
-        return (any(node.get('mountpoints') or []) or
-                (holders.is_dir() and any(holders.iterdir())) or
-                any(used(child) for child in node.get('children', [])))
-    if any(used(node) for node in data['blockdevices']):
+        if any(node.get('mountpoints') or []) or any(used(child) for child in node.get('children', [])):
+            return True
+        # /dev/mapper names need not match names under /sys/class/block.
+        number = node.get('maj:min', '')
+        if not re.fullmatch(r'\d+:\d+', number) or 'mountpoints' not in node:
+            raise ValueError('Не удалось проверить, используется ли устройство.')
+        return any(Path('/sys/dev/block', number, 'holders').iterdir())
+    if used(roots[0]):
         raise ValueError('Накопитель или его разделы используются системой. Операция отменена.')
 
 
@@ -315,6 +325,8 @@ def rescue_job(device, live_disk, medium):
     medium = Path(medium)
     def run(job):
         check_device(device, live_disk, unmounted=True)
+        if device.size <= 0:
+            raise ValueError('Не удалось определить размер исходного накопителя.')
         mounted = json.loads(subprocess.check_output(['findmnt', '-J', '-M', str(medium), '-o', 'SOURCE,FSTYPE'], text=True, timeout=5))
         if mounted['filesystems'][0].get('fstype') == 'vfat' and device.size >= 4 * 1024**3:
             raise ValueError('FAT32 не поддерживает файл такого размера. Для образа нужен раздел exFAT или NTFS.')
@@ -341,11 +353,18 @@ def rescue_job(device, live_disk, medium):
                 match = re.search(r'pct rescued:\s*([0-9.]+)%', line)
                 if match:
                     job.update('Скопировано ' + match[1] + ' процентов.')
+            check_device(device, live_disk, unmounted=True)
             job.command(['ddrescue', '-n', '--', device.path, str(output), str(output) + '.map'],
                         timeout=7 * 24 * 3600, on_line=progress, capture_output=False)
+            job.command(['sync', '-f', str(output)], timeout=120, resource='storage')
             job.command(['ddrescuelog', '--show-status', str(output) + '.map'], timeout=10)
             status, _ = job.command(['ddrescuelog', '--done-status', str(output) + '.map'], timeout=10, accepted=None)
-            job.incomplete = status != 0
-            job.result = ('Копирование завершено: по карте прочитаны все области.' if status == 0 else
-                          'Образ неполный: остались непрочитанные области. Файл и карта сохранены.')
+            if status:
+                job.incomplete = True
+                job.result = 'По карте не подтверждено чтение всех областей. Образ и карта сохранены.'
+            elif output.stat().st_size != device.size:
+                job.incomplete = True
+                job.result = 'Размер образа отличается от размера накопителя. Полная копия не подтверждена. Файл и карта сохранены.'
+            else:
+                job.result = 'Копирование завершено: по карте прочитаны все области. Размер образа совпадает.'
     return run

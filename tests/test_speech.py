@@ -86,6 +86,21 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(speech.failed, {})
         self.assertEqual(speech.error, '')
 
+    def test_rhvoice_closing_its_input_before_playback_is_not_a_device_failure(self):
+        speech, audio = self.make_speech([USB, BUILTIN])
+        speech.voice = 'yuriy'
+        voice = Process(1)
+        with patch.object(voice.stdin, 'write', side_effect=BrokenPipeError()), \
+                patch('speech.Path.is_file', return_value=True), \
+                patch('speech.subprocess.Popen', side_effect=[voice, Process(), Process(), Process()]) as spawn:
+            speech.say('Проверка', wait=True)
+        self.assertTrue(speech.fallback_voice)
+        self.assertEqual(spawn.call_args_list[2].args[0][0], 'espeak-ng')
+        self.assertEqual(audio.activated, [USB.name, USB.name])
+        self.assertEqual(speech.failed, {})
+        self.assertEqual(speech.error, '')
+        self.assertTrue(voice.stdin.closed)
+
     def make_speech(self, outputs):
         audio = FakeAudio(outputs)
         speech = Speech(audio, watch=False)

@@ -17,6 +17,7 @@ def label(text):
 class ConfirmErase(QDialog):
     def __init__(self, disk, action, style, filesystem, parent):
         super().__init__(parent)
+        self.action, self.style_name, self.filesystem = action, style, filesystem
         self.setWindowTitle('Подтверждение удаления данных')
         self.setMinimumWidth(430)
         self.resize(580, 370)

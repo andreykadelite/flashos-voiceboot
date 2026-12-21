@@ -2,7 +2,7 @@
 
 [Русский](../ru/components.md) · [Home](../../README.en.md)
 
-FlashOS 2026.10.27.1; installer 1.0.11. Build and verification results are recorded in the [report](testing.md). Exact Linux binary versions are in [packages.tsv](../../metadata/packages.tsv); their source-package mapping is in [debian-packages.json](../../metadata/debian-packages.json).
+FlashOS 2026.12.21.1, installer 1.0.12. Build and verification results are recorded in the [report](testing.md). Exact Linux binary versions are in [packages.tsv](../../metadata/packages.tsv); their source-package mapping is in [debian-packages.json](../../metadata/debian-packages.json).
 
 | Component | Version | Purpose |
 | --- | --- | --- |

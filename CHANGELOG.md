@@ -1,5 +1,11 @@
 # Изменения / Change log
 
+## FlashOS 2026.12.21.1 · Установщик / Installer 1.0.12 — 2026-12-21
+
+В меню можно прочитать длинную строку целиком (F9), увеличить текст (F11) и включить высокий контраст (F12). В терминале исправили повторы при чтении команд. Магазин сообщает об ошибках запуска, а установщик закрывает подтверждение, если обнаруживает замену флешки. [Что ещё изменилось](docs/ru/release-2026.12.21.md) · [Скачать установщик](https://github.com/andreykadelite/flashos-voiceboot/releases/download/v2026.12.21.1-installer-1.0.12/FlashOS-Setup.exe) · [Аудит](docs/ru/audit-2026-12-21.md).
+
+Read a full menu item with F9, enlarge text with F11 or toggle high contrast with F12. Fixed repeated terminal speech, missing app launch errors and stale USB confirmations. [Release notes](docs/en/release-2026.12.21.md) · [Download installer](https://github.com/andreykadelite/flashos-voiceboot/releases/download/v2026.12.21.1-installer-1.0.12/FlashOS-Setup.exe).
+
 ## FlashOS 2026.10.27.1 · Установщик / Installer 1.0.11 — 2026-10-27
 
 Исправлено эхо набираемых символов терминала; приглашение Bash по умолчанию читается один раз, новый вывод отделён от редактируемой команды. Добавлен озвучиваемый диалог Ctrl+Shift+P с 22 параметрами речи, истории и отображения, сохраняемыми в `flashos/terminal.json` на FLASHBOOT. Переключатели эха, авточтения и масштаба также сохраняются. Скрытый ввод не читается.

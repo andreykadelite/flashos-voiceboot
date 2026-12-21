@@ -17,6 +17,29 @@ jobs:
       # FlashOS validates root-owned service state and hands files to UID 1000.
       - run: sudo xvfb-run -a "$(command -v python)" -m unittest discover -s tests -v
       - run: python tools/check-publication.py
+  desktop:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      GDK_BACKEND: x11
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native Debian desktop test dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends python3 python3-gi python3-tk python3-pil \
+            python3-cryptography gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb xauth xdotool x11-xkb-utils \
+            fonts-dejavu-core xinput libxcursor1 libxfixes3 librsvg2-common shared-mime-info
+      - name: Exercise Tk, X11, GTK and VTE under a virtual display
+        run: |
+          mkdir -p dist
+          xvfb-run -a -s '-screen 0 1920x1080x24' python3 tools/check-graphical.py
+          cd tests
+          # Prevent X auto-repeat from introducing extra characters while xdotool is descheduled.
+          xvfb-run -a -s '-screen 0 1920x1080x24 -r' python3 -c \
+            'import unittest, test_terminal_window as t; assert t.GTK_AVAILABLE; unittest.main(module=None, argv=["suite", "test_graphical_layout", "test_terminal_window", "test_pointer_settings"])'
   windows:
     runs-on: windows-latest
     steps:

@@ -1,9 +1,9 @@
 """Spoken application store client; all package mutations stay in the USB root."""
 import json
 import os
-from pathlib import Path
 import uuid
 from contextlib import nullcontext
+from store_storage import safe_path
 
 
 WARNING = ("Не все приложения корректно работают с экранным диктором. "
@@ -26,13 +26,15 @@ def result_json(output):
             data = json.loads(line)
         except ValueError:
             continue
-        if isinstance(data, dict) and data.get('format') == 1:
-            if not data.get('ok'):
+        if isinstance(data, dict) and type(data.get('format')) is int and data['format'] == 1:
+            if data.get('ok') is False:
                 if data.get('error_kind') == 'network':
                     raise StoreConnectionError(data.get('error') or 'Нет связи с серверами Debian.',
                                                retry_safe=data.get('retry_safe') is True)
                 raise RuntimeError(data.get('error') or 'Магазин не смог выполнить действие.')
-            return data.get('data', {})
+            if data.get('ok') is not True or not isinstance(data.get('data'), dict):
+                raise RuntimeError('Магазин вернул некорректный результат. Откройте отчёт.')
+            return data['data']
     raise RuntimeError('Магазин вернул неполный результат. Откройте отчёт.')
 
 
@@ -47,7 +49,8 @@ class StoreClient:
         from network_proxy import apt_proxy, redact_proxy
         proxy = apt_proxy(self.ui) if self.ui is not None and action in ('refresh', 'apply', 'repair') else nullcontext((None, {}))
         with self.environment.lock(), proxy as (proxy_directory, proxy_environment):
-            directory = self.environment.root / 'var/lib/flashos-store'
+            directory = safe_path(self.environment.root, self.environment.root / 'var/lib/flashos-store',
+                                  directory=True)
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / ('request-' + uuid.uuid4().hex + '.json')
             properties = [
@@ -71,21 +74,24 @@ class StoreClient:
             command += ['--setenv=LANG=C.UTF-8', '--setenv=DEBIAN_FRONTEND=noninteractive',
                         '--setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
                         '--', '/usr/bin/python3', '/opt/flashos-store/packages.py', action]
-            if request is not None:
-                with path.open('x', encoding='utf-8') as stream:
-                    os.chmod(path, 0o600)
-                    json.dump(request, stream, ensure_ascii=False)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                command += ['--request', '/var/lib/flashos-store/' + path.name]
-            for name, value in options.items():
-                command += ['--' + name.replace('_', '-'), str(value)]
             mutation = action in ('apply', 'repair')
-            if mutation:
-                job.check()
-                job.cancellation_deferred = True
-                job.update('Устанавливаю пакеты. Остановка возможна после безопасного завершения записи.')
+            created = False
             try:
+                if request is not None:
+                    with path.open('x', encoding='utf-8') as stream:
+                        created = True
+                        os.chmod(path, 0o600)
+                        json.dump(request, stream, ensure_ascii=False)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    command += ['--request', '/var/lib/flashos-store/' + path.name]
+                for name, value in options.items():
+                    # Preserve literal searches beginning with a dash in argparse.
+                    command.append('--' + name.replace('_', '-') + '=' + str(value))
+                if mutation:
+                    job.check()
+                    job.cancellation_deferred = True
+                    job.update('Изменяю пакеты. Остановка возможна после безопасного завершения записи.')
                 def progress(line):
                     line = redact_proxy(line, proxy_environment)
                     job.log(line)
@@ -113,4 +119,5 @@ class StoreClient:
             finally:
                 if mutation:
                     job.cancellation_deferred = False
-                path.unlink(missing_ok=True)
+                if created:
+                    path.unlink(missing_ok=True)

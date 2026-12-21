@@ -79,6 +79,35 @@ class ConnectionTests(unittest.TestCase):
                 self.assertIsNone(store.task('Каталог', 'refresh'))
                 store.ui.choose.assert_not_called()
 
+    def test_cancelling_catalog_does_not_open_network_or_repair_menu(self):
+        store = self.store([connection_failure(cancelled=True)], [])
+        store.store()
+        store.ui.choose.assert_not_called()
+        self.assertEqual(store.ui.run_job.call_count, 1)
+
+    def test_search_terms_that_begin_with_dash_are_literal_values(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            environment = Mock(root=Path(folder))
+            environment.lock.return_value = contextlib.nullcontext()
+            job = Mock()
+            job.command.return_value = (0, '{"format":1,"ok":true,"data":{"entries":[]}}')
+            StoreClient(environment).call(job, 'catalog', query='--help')
+            self.assertIn('--query=--help', job.command.call_args.args[0])
+
+    def test_cancellation_before_apply_cleans_persisted_request(self):
+        import tempfile
+        from jobs import Cancelled
+        with tempfile.TemporaryDirectory() as folder:
+            environment = Mock(root=Path(folder))
+            environment.lock.return_value = contextlib.nullcontext()
+            job = Mock()
+            job.check.side_effect = Cancelled()
+            with self.assertRaises(Cancelled):
+                StoreClient(environment).call(job, 'apply', {'packages': ['editor']})
+            job.command.assert_not_called()
+            self.assertEqual(list(Path(folder).rglob('request-*.json')), [])
+
     def test_cancel_requested_during_failed_mutation_never_offers_recovery(self):
         from jobs import Job
         def failing_download(job):

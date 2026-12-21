@@ -1,7 +1,10 @@
 import curses
+from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -98,6 +101,35 @@ class DeviceTests(unittest.TestCase):
         with patch('toolkit.devices', return_value=[new]):
             with self.assertRaisesRegex(ValueError, 'изменилось'):
                 toolkit.check_device(old, '/dev/usb')
+
+    def test_device_node_must_match_partition_identity_and_parent(self):
+        device = toolkit.Device('/dev/fake1', 'part', 1024, '', '', '', False, '8:1', '/dev/fake')
+        node = types.SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(8, 2))
+        for current in (device, replace(device, kind='disk'), replace(device, disk='/dev/new')):
+            with self.subTest(current=current), patch('toolkit.devices', return_value=[current]), \
+                    patch('toolkit.os.stat', return_value=node):
+                with self.assertRaisesRegex(ValueError, 'изменилось'):
+                    toolkit.check_device(device, '/dev/usb')
+                node.st_rdev = os.makedev(8, 1)
+
+    def test_unmounted_check_requires_same_device_and_complete_inventory(self):
+        device = {'path': '/dev/fake1', 'maj:min': '8:1', 'mountpoints': [None]}
+        for entries in ([], [device, device], [{**device, 'maj:min': '8:2'}],
+                        [{**device, 'path': '/dev/other'}], [{'path': '/dev/fake1', 'maj:min': '8:1'}]):
+            with self.subTest(entries=entries), patch('toolkit.subprocess.check_output',
+                    return_value=json.dumps({'blockdevices': entries})):
+                with self.assertRaises(ValueError):
+                    toolkit.assert_unused('/dev/fake1', '8:1')
+
+    def test_holders_checked_by_kernel_number_including_mapper_aliases(self):
+        name = '/dev/mapper/alias'
+        data = {'blockdevices': [{'path': name, 'maj:min': '253:1', 'mountpoints': []}]}
+        with patch('toolkit.subprocess.check_output', return_value=json.dumps(data)), \
+                patch('toolkit.Path.iterdir', autospec=True, side_effect=[[], ['dm-2']]) as folders:
+            toolkit.assert_unused(name, '253:1')
+            self.assertEqual(folders.call_args.args[0], Path('/sys/dev/block/253:1/holders'))
+            with self.assertRaisesRegex(ValueError, 'используются'):
+                toolkit.assert_unused(name, '253:1')
 
     def test_exfat_read_only(self):
         device = toolkit.Device('/dev/fake1', 'part', 100, '', '', 'exfat', False, '8:1', '/dev/fake')
@@ -211,6 +243,27 @@ class DiagnosticTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'FAT32'):
                 toolkit.rescue_job(device, '/dev/usb', '/fake')(job)
         command.assert_not_called()
+
+    def test_rescue_needs_complete_image_size_even_when_map_is_finished(self):
+        device = toolkit.Device('/dev/fake', 'disk', 1024, '', '', '', False, '8:0', '/dev/fake')
+        for length in (512, 1024, 2048):
+            with self.subTest(length=length), tempfile.TemporaryDirectory() as folder:
+                medium = Path(folder)
+                (medium / 'flashos').mkdir()
+                (medium / 'flashos/flashos.marker').touch()
+                job = Job('rescue', None)
+                def command(args, **kwargs):
+                    if args[0] == 'ddrescue':
+                        Path(args[-2]).write_bytes(b'x' * length)
+                    return 0, 'ro' if args[0] == 'findmnt' else ''
+                with patch('toolkit.check_device') as check, patch('toolkit.subprocess.check_output', side_effect=[
+                        '{"filesystems":[{"source":"/dev/usb1","fstype":"exfat"}]}', 'usb\n', '/dev/usb1\n']), \
+                        patch('medium.medium_info', return_value=('/dev/usb1', 'exfat')), \
+                        patch.object(job, 'command', side_effect=command):
+                    toolkit.rescue_job(device, '/dev/usb', medium)(job)
+                self.assertEqual(check.call_count, 2)
+                self.assertEqual(job.incomplete, length != device.size)
+                self.assertEqual('прочитаны все области' in job.result, length == device.size)
 
 
 class SmartTests(unittest.TestCase):

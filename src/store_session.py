@@ -273,6 +273,21 @@ def terminate_children(processes, timeout=5):
             process.wait(timeout=2)
 
 
+def wait_menu_release(runtime, stop):
+    """Prevent a late Escape or a menu key from reaching the newly opened app."""
+    hold = runtime / 'menu-hold'
+    returning = runtime / 'return'
+    (runtime / 'session-ready').touch(exist_ok=False)
+    deadline = time.monotonic() + 20
+    while hold.exists():
+        if stop.is_set() or returning.exists():
+            return False
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Говорящее меню не передало управление приложению.')
+        stop.wait(.05)
+    return not stop.is_set() and not returning.exists()
+
+
 def run_session(entry, home=HOME, runtime=RUNTIME):
     from network_proxy import PROXY_VARIABLES, read_session_proxy, redact_proxy
     from orca_settings import read_initial, read_status, dispatcher_config, wait_speech_ready, spawn_speech_dispatcher
@@ -289,7 +304,6 @@ def run_session(entry, home=HOME, runtime=RUNTIME):
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
     return_file = runtime / 'return'
-    return_file.unlink(missing_ok=True)
     config = runtime / 'openbox.xml'
     config.write_text(openbox_config(runtime), encoding='utf-8')
     speech_config = runtime / 'speech-config'
@@ -340,13 +354,14 @@ def run_session(entry, home=HOME, runtime=RUNTIME):
         return process
     def wait_for(path, process, seconds=12):
         deadline = time.monotonic() + seconds
-        while not path.exists():
-            if stop.is_set():
+        while True:
+            if stop.is_set() or return_file.exists():
                 return False
             if process.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError('Не удалось запустить компонент доступности: ' + str(path.name))
+            if path.exists():
+                return True
             time.sleep(.05)
-        return True
     try:
         wm = spawn(['/usr/bin/openbox', '--sm-disable', '--config-file', str(config),
                     '--startup', '/usr/bin/touch /run/user/1000/wm-ready'])
@@ -366,9 +381,11 @@ def run_session(entry, home=HOME, runtime=RUNTIME):
             return 0
         enable_accessibility()
         apply_session_preferences()
+        if not wait_menu_release(runtime, stop):
+            return 0
         orca = spawn(['/usr/bin/orca', '--enable=speech', '--user-prefs-dir=' + str(preferences)])
         # Give AT-SPI time to subscribe before the first application window appears.
-        if stop.wait(1):
+        if stop.wait(1) or return_file.exists():
             return 0
         if orca.poll() is not None:
             raise RuntimeError('Экранный диктор Orca завершился до запуска приложения.')

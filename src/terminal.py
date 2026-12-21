@@ -1,10 +1,12 @@
 """Launch the live system's spoken terminal independently of the USB app store."""
+import errno
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -27,6 +29,11 @@ __flashos_ready() {
         elif [[ $PWD == "$HOME/"* ]]; then
             __flashos_prompt_directory="~/${PWD#"$HOME/"}"
         fi
+    fi
+    # Keep PS1 and its speech metadata on the same line even for directories
+    # whose names contain newlines, tabs or terminal control characters.
+    if [[ $__flashos_prompt_directory == *[[:cntrl:]]* ]]; then
+        builtin printf -v __flashos_prompt_directory '%q' "$__flashos_prompt_directory"
     fi
     ((__flashos_prompt_serial+=1))
     builtin printf '%s\0' "FlashOS $__flashos_prompt_directory # " > "$FLASHOS_TERMINAL_STATE/prompt_text"
@@ -124,7 +131,16 @@ class ShellSession:
             return None
 
     def close(self):
-        self.temporary.cleanup()
+        # A final prompt update can race VTE shutdown and recreate a state
+        # file between the directory scan and rmdir. Only retry this race.
+        for attempt in range(4):
+            try:
+                self.temporary.cleanup()
+                return
+            except OSError as error:
+                if error.errno != errno.ENOTEMPTY or attempt == 3:
+                    raise
+                time.sleep(.02)
 
 
 def paste_text(value):
@@ -196,4 +212,4 @@ def launch(ui, working_directory, preferences=False):
                     process.wait(timeout=5)
         finally:
             ui.screen.resume()
-            ui.speech.say('Терминал закрыт. Инструменты.')
+            ui.speech.say('Терминал закрыт. Утилиты.' if preferences else 'Терминал закрыт. Инструменты.')

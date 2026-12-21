@@ -39,8 +39,9 @@ def worker(job, action, root, relative='.', extra=()):
             result.append(data['result'])
         if 'error' in data and complete:
             errors.append(data['error'])
-    code, output = job.command([sys.executable, str(Path(__file__).with_name('file_worker.py')), action,
-        str(root), str(relative), *extra], timeout=3600 if action == 'plan' else 30,
+    # A legitimate name at the root of a rescued volume can begin with '-'.
+    code, output = job.command([sys.executable, str(Path(__file__).with_name('file_worker.py')), *extra,
+        '--', action, str(root), str(relative)], timeout=3600 if action == 'plan' else 30,
         on_line=receive, accepted=None, log_output=False, resource='storage', output_limit=1024**2)
     # Job's live line callbacks are bounded; a complete page or text preview can
     # be longer. Decode final records from the separately bounded capture.
@@ -67,7 +68,9 @@ class Volume:
         job.result = 'Раздел открыт только для чтения.'
 
     def verify(self, job):
-        _, raw = job.command(['findmnt', '-J', '-M', str(self.root), '-o', 'SOURCE,OPTIONS'], timeout=5, log_output=False)
+        # By default findmnt appends [/subvolume] to a Btrfs device path.
+        options = ['--nofsroot'] if getattr(self.device, 'fstype', '') == 'btrfs' else []
+        _, raw = job.command(['findmnt', '-J', *options, '-M', str(self.root), '-o', 'SOURCE,OPTIONS'], timeout=5, log_output=False)
         mounted = json.loads(raw)['filesystems'][0]
         if 'ro' not in mounted['options'].split(',') or Path(mounted['source']).resolve() != Path(self.device.path).resolve():
             raise RuntimeError('Не подтверждено открытие выбранного раздела только для чтения.')
@@ -131,13 +134,17 @@ def copy_job(volume, relative, medium):
                         timeout=7*24*3600, on_line=progress, log_output=False, capture_output=False)
             job.update('Проверяю содержимое скопированных файлов.')
             volume.verify(job)
-            _, differences = job.command([*common, '--checksum', '--dry-run', '--itemize-changes', '--', source, str(output) + '/'],
-                                         timeout=7*24*3600, log_output=False)
-            # Time precision varies on FAT/exFAT; content/size/type differences matter here.
-            changes = [line for line in differences.splitlines() if line and not
-                       re.fullmatch(r'\.[fd]\.\.t\.{6} .*', line)]
+            # Time precision varies on FAT/exFAT. Stream itemized results so
+            # thousands of harmless timestamp differences cannot overflow the
+            # command output limit or hide a content change near the end.
+            changes = []
+            def compare(line):
+                if line and not re.fullmatch(r'\.[fd]\.\.t\.{6} .*', line) and len(changes) < 200:
+                    changes.append(line[:1000])
+            job.command([*common, '--checksum', '--dry-run', '--itemize-changes', '--', source, str(output) + '/'],
+                        timeout=7*24*3600, log_output=False, on_line=compare, capture_output=False)
             if changes:
-                job.attachments['copy-differences.txt'] = differences
+                job.attachments['copy-differences.txt'] = '\n'.join(changes) + '\n'
                 raise RuntimeError('Копия сохранена, но контрольное сравнение обнаружило различия. Откройте отчёт.')
             job.warning = bool(plan['skipped'])
             job.payload = str(output)

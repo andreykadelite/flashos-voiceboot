@@ -2,7 +2,7 @@
 
 [Русский](../ru/guide.md) · [Home](../../README.en.md)
 
-FlashOS boots from USB and reads its menu aloud. This guide covers FlashOS 2026.10.27.1 and installer 1.0.11. See the [release notes](release-2026.10.27.md) for the changes. Prepare the drive with the [Windows installer](installer.md). Menu labels and speech remain Russian.
+FlashOS boots from USB and reads its menu aloud. This guide covers FlashOS 2026.12.21.1 and installer 1.0.12. See the [release notes](release-2026.12.21.md) for the changes. Prepare the drive with the [Windows installer](installer.md). Menu labels and speech remain Russian.
 
 ## Images and boot
 
@@ -28,14 +28,23 @@ The ISO list is rebuilt at every boot; F5 rescans it while the menu is open. The
 | F6 | Next audio output |
 | F7 | Stop current FlashOS speech |
 | F8 | Save audio diagnostics |
+| F9 | Open the full title, item and description. Escape returns without confirming |
+| F11 | Cycle graphical menu text size |
+| F12 | Toggle menu high contrast |
 | + / − | Volume |
 | F10 | Power menu, after stopping an active job |
 
-Some laptops require Fn. In text fields, Enter accepts, Escape cancels and Backspace deletes. Passwords are not spoken. Reports are read line by line, including text wider than the screen. Graphical and fallback text modes share the same keys and speech. Mouse use is optional. Navigation reads the item; F3 supplies its context.
+Open Utilities → Экран FlashOS. F11 cycles menu item text through 100, 125, 150 and 200 percent. Secondary labels are capped to fit. F12 toggles a yellow selection on a dark background. These choices persist in `flashos/settings.json` on FLASHBOOT without the store. The terminal and external apps have their own settings. The fallback console controls its own text size and colours.
+
+Use Left/Right, Home and End to move the text cursor. Backspace deletes to the left, Delete to the right. F3 reads the text or the password length. Enter accepts and Escape cancels. In the ISO list, F3 reads the path, size and detected boot modes. Similar names are distinguished by path. Some laptops require Fn.
 
 F7, Enter or Space can stop a long introductory announcement, such as the store accessibility warning or a settings explanation. Enter or Space during that announcement skips only its speech: it neither activates a row in the next menu nor accepts a confirmation. Use the appropriate key once the menu appears. F7 does not cancel a running job; use Escape and wait for its safe completion point.
 
 ## Applications and Debian store
+
+Switching tabs announces the tab and selected row. Review removals before accepting a package plan. Complete any interrupted operation before installing more packages.
+
+Choose an installed package and its graphical or terminal launcher. The preparation screen shows elapsed time. F3 repeats the instructions and Escape cancels startup. Once ready, FlashOS yields focus and Orca handles speech. Save documents before leaving. Ctrl+Alt+Escape ends the whole session. If launch fails, check the message on the app page after returning.
 
 Open **Приложения** (Applications) → **Магазин приложений Debian** (Debian application store). First create persistent storage, normally 2 GiB. The file `flashos/applications/store.ext4` lives on FLASHOS and reserves its full size, so allow space beyond the system and ISO files. Existing USB files are retained.
 
@@ -91,7 +100,7 @@ Open «Утилиты → Доступность — курсор, мышь и �
 | Middle button | Emulate by pressing both buttons |
 | Item activation | Double click or single click |
 
-By default, one primary-button click selects and reads an item; a double click opens it. Wheel/touchpad scrolling moves the selection without wrapping between list ends. The secondary button returns; with right-primary mode the left button is secondary. Bottom buttons provide Back, Open, Help and Stop speech. Single-click mode opens an item immediately; destructive-action confirmations remain required.
+By default, one primary-button click selects and reads an item; a double click opens it. Wheel/touchpad scrolling moves the selection without wrapping between list ends. The secondary button returns; with right-primary mode the left button is secondary. Bottom buttons provide Back, Open, Text, Help and Stop speech. Single-click mode opens an item immediately; destructive-action confirmations remain required.
 
 Hiding the cursor does not disable mouse or touchpad input. In the FlashOS menu, Ctrl+Alt+P shows the pointer and saves that value; the keyboard remains available. First close an external application or return to FlashOS using its normal shortcut. The custom cursor's size and colour apply in the menu, while child applications receive the Xcursor size; individual programs may draw their own pointers.
 
@@ -125,7 +134,7 @@ An older `store.ext4` uses the shared voices from the current system. No storage
 
 Hardware information comes from Linux and firmware interfaces: CPU, RAM modules, PCI/USB devices, disks, partitions and drivers. Virtual machines, USB bridges and firmware may hide fields. Missing information is not itself a fault.
 
-SMART and NVMe reports include information and self-tests supported by the device. Some USB enclosures do not pass these commands through. A passing health status cannot rule out data loss. Disk read tests do not establish write reliability.
+SMART and NVMe reports include drive health information and self-test logs when provided by the drive. Some USB enclosures do not pass these commands through. A passing health status cannot rule out data loss. Disk read tests do not establish write reliability.
 
 The memtester check reports progress and tests allocated, available user-space RAM. It cannot cover memory used by the kernel or FlashOS. Failure to lock memory with mlock invalidates the result. CPU checks create load and can be stopped with Escape.
 
@@ -160,7 +169,7 @@ Before reinstalling, copy your ISO files, backups, recovered files, reports, `fl
 
 ### Interrupted storage preparation
 
-Preparing 2, 4 or 8 GiB includes allocating space, creating ext4, extracting and
+Preparing 2, 3, 4 or 8 GiB includes allocating space, creating ext4, extracting and
 verifying the runtime, and flushing writes. A slow USB drive can take several
 minutes. Keep it connected and follow the current stage. Failure reports are
 saved to `flashos/reports` on FLASHBOOT.
@@ -188,7 +197,7 @@ also lists these shortcuts.
 
 Open Tools → the spoken terminal. It runs full Bash in the live system as root, with history, completion and diagnostic utilities. It needs neither internet nor application-store preparation. The graphical display is required; console fallback retains the existing spoken tools.
 
-Typed characters are spoken by default. The shell prompt — the text before a command — is read once when the window opens. Automatic reading then speaks new output; the submitted command is announced separately after Enter if enabled. Character echo, submitted-command speech and output reading have independent controls. Editing a command should not repeat the entire prompt.
+Typed characters are spoken by default. The shell prompt — the text before a command — is read once when the window opens. Automatic reading then speaks new output; the submitted command is announced separately after Enter if enabled. Pausing automatic output also pauses submitted-command announcements. Typing echo is separate. Ctrl+Shift+F6 and Ctrl+Shift+F7 also work inside terminal dialogs. Editing a command should not repeat the entire prompt.
 
 `pwd` shows the current directory; plain `cd` returns to the home directory. If a system service supplies no HOME, startup restores it from the account. The prompt uses `~` only for that home directory; with the standard account environment, `/run` remains `/run`.
 

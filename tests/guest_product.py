@@ -41,8 +41,9 @@ def run(record, part, live, medium, state, digest):
     try:
         wifi_test(record)
     except Exception as error:
-        def failed(job):
-            raise RuntimeError(str(error))
+        # A deferred report may run after Python clears the exception variable.
+        def failed(job, message=str(error)):
+            raise RuntimeError(message)
         record('wifi-fixture-error', failed)
 
 

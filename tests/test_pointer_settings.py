@@ -163,6 +163,55 @@ class PointerMenuTests(unittest.TestCase):
         self.assertFalse(ui.speak_wait('Explanation', 'Explanation'))
         self.assertFalse(ui.confirm('Erase?'))
 
+    def test_details_do_not_confirm_or_change_the_previous_choice(self):
+        import curses
+        ui = self.ui([curses.KEY_F9, curses.KEY_END, 10, 10])
+        self.assertFalse(ui.confirm('Предупреждение ' * 45 + 'Финал'))
+        self.assertTrue(any('Финал' in call.args[0] for call in ui.speech.say.call_args_list))
+        ui = self.ui([('row', 'Стереть?', 999, True), 10])
+        self.assertFalse(ui.confirm('Стереть?'))
+
+    def test_expired_network_confirmation_rejects_late_enter(self):
+        import curses
+        ui = self.ui([curses.KEY_DOWN, 10])
+        with mock.patch('interface.time.monotonic', side_effect=[100, 100, 100, 101.9, 102]):
+            self.assertFalse(ui.confirm_timed('Сохранить сеть?', 2))
+        self.assertIn('истекло', ui.speech.say.call_args.args[0])
+
+    def test_password_edits_do_not_reveal_characters_in_speech_or_frames(self):
+        import curses
+        ui = self.ui([])
+        ui.screen.get_wch.side_effect = ['Ж', 'Ф', 'Ю', curses.KEY_LEFT, curses.KEY_DC, curses.KEY_HOME,
+                                         curses.KEY_RIGHT, 'Щ', curses.KEY_END, curses.KEY_BACKSPACE,
+                                         curses.KEY_F3, '\n']
+        self.assertEqual(ui.text_input('Пароль', secret=True), 'ЖЩ')
+        for value in ('Ж', 'Ф', 'Ю', 'Щ'):
+            self.assertNotIn(value, str(ui.speech.say.call_args_list))
+            self.assertNotIn(value, str(ui.screen.render.call_args_list))
+        self.assertEqual(ui.speech.say.call_args.args[0], 'Символов: 2')
+
+    def test_menu_preferences_survive_restart_and_voice_reset(self):
+        import curses
+        import tempfile
+        from settings import Settings, validate
+        from menu import voice_menu
+        from utilities import Utilities
+        with tempfile.TemporaryDirectory() as directory:
+            ui = self.ui([curses.KEY_F11, curses.KEY_F12, 27])
+            ui.settings = Settings(directory)
+            Utilities(ui, mock.Mock()).display()
+            ui.screen.configure_display.assert_called_with(125, True)
+            self.assertIn('125 процентов', str(ui.screen.render.call_args))
+            self.assertIn('контраст — включён', str(ui.screen.render.call_args))
+            ui.choose = mock.Mock(side_effect=['reset', None])
+            ui.confirm = mock.Mock(return_value=True)
+            voice_menu(ui)
+            data = Settings(directory).data
+            self.assertEqual(data['menu_scale'], 125)
+            self.assertIs(data['menu_contrast'], True)
+            self.assertEqual(validate({'menu_scale': 800})['menu_scale'], 100)
+            self.assertIs(validate({'menu_contrast': '1'})['menu_contrast'], False)
+
     def test_pointer_rescue_is_preserved_in_keyboard_test(self):
         ui = self.ui([])
         ui.screen.get_wch.side_effect = [('row', 'Проверка клавиатуры', 1, True),

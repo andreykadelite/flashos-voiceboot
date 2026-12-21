@@ -163,7 +163,19 @@ class Job:
                             consume(line)
                 if pending:
                     consume(pending)
-                code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+                # EOF is not proof of exit. Some helpers close their output
+                # before waiting for a device. Escape must still stop them.
+                while True:
+                    if not cleanup:
+                        self.check()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError('Превышено время ожидания команды')
+                    try:
+                        code = process.wait(timeout=min(0.2, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
                 complete = True
                 if not cleanup:
                     self.check()

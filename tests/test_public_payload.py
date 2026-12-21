@@ -54,6 +54,17 @@ class PublicPayload(unittest.TestCase):
         with self.assertRaises(ValueError):
             payload.payload_files(self.root, 'usb')
 
+    def test_usb_speaking_help_and_referenced_voice_licenses(self):
+        project = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(project / 'src'))
+        self.addCleanup(sys.path.pop, 0)
+        from help_content import TOPICS, VERSION
+        mapping = payload.documentation(project)
+        expected = '# FlashOS: инструкция\n\nВерсия ' + VERSION + '.\n\n'
+        expected += '\n\n'.join('## ' + title + '\n\n' + '\n\n'.join(rows) for title, rows in TOPICS) + '\n'
+        self.assertEqual((project / mapping['docs/HELP-RU.md']).read_text(encoding='utf-8'), expected)
+        self.assertIn('docs/VOICE-LICENSES.md', mapping)
+
     def system_proof(self):
         source = self.put('src/menu.py', 'current source')
         image = self.root / 'dist/usb/flashos/filesystem.squashfs'

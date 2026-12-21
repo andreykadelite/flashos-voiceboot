@@ -276,6 +276,22 @@ class JobTests(unittest.TestCase):
         self.assertTrue(job.cancelled)
         self.assertIsNotNone(process.poll())
 
+    def test_cancel_after_helper_closed_both_output_streams(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / 'closed'
+            script = ('import os,sys,time,pathlib; os.close(1); os.close(2); '
+                      'pathlib.Path(sys.argv[1]).touch(); time.sleep(10)')
+            job = Job('silent', lambda j: j.command([sys.executable, '-c', script, str(marker)])).start()
+            deadline = time.monotonic() + 3
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(marker.exists())
+            process = job.process
+            job.cancel()
+            self.assertTrue(job.done.wait(3))
+            self.assertTrue(job.cancelled)
+            self.assertIsNotNone(process.poll())
+
     def test_timeout_is_failure_and_log_is_bounded(self):
         job = Job('timeout', lambda j: j.command([sys.executable, '-c',
             'import time;print("x"*10000,flush=True);time.sleep(20)'], timeout=0.1)).start()

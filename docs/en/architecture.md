@@ -58,6 +58,12 @@ The installer uses PySide6/Qt Widgets. Discovery and writing run separately from
 Generated `dist` files, EXEs, private reports, backups and downloads stay outside Git history. GitHub Releases provide only the EXE. Project source, documentation, versions and checksums remain in Git. The [source guide](sources.md) explains how to obtain project and third-party source; `metadata/source-archives.json` retains inventories of historical local packages.
 
 
+## Handing focus to a desktop application
+
+`store_launch.py` creates a private session directory and `menu-hold`. `store_session.py` starts Openbox, PipeWire Pulse and Speech Dispatcher inside the application environment. It writes `session-ready` after audio readiness and accessibility setup. While the menu is visible Escape cancels startup. The wait is limited to 120 seconds.
+
+FlashOS then stops its speech, hides its window and releases `menu-hold`. The session starts Orca and then the launcher. Service readiness cannot guarantee that an app exposes AT-SPI names. The app uses a separate UID with shared X11. On exit FlashOS cleans up the service group and restores menu focus. It requests revocation of new X11 connections even when service shutdown fails and retries a failed revocation before another launch. Existing clients require process termination.
+
 ## Accessibility design references
 
 Separate character, word and navigation echo follows the model in [Orca echo preferences](https://help.gnome.org/orca/preferences_key_echo.html). Independent controls for typing and console changes follow the approach documented in the [NVDA user guide](https://download.nvaccess.org/documentation/userGuide.html). FlashOS implements its own GTK/VTE speech; it does not claim every feature of either screen reader.

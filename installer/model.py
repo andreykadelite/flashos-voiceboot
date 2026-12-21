@@ -3,8 +3,8 @@ import hashlib
 import json
 
 TITLE = 'Установщик Flash OS'
-VERSION = '1.0.11'
-SYSTEM_VERSION = '2026.10.27.1'
+VERSION = '1.0.12'
+SYSTEM_VERSION = '2026.12.21.1'
 MINIMUM_BYTES = 4_000_000_000
 MBR_LIMIT = 2 * 1024**4
 IDENTITY_KEYS = ('number', 'model', 'serial', 'size', 'sector', 'path', 'pnp')

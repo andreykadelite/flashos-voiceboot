@@ -32,6 +32,8 @@ FROZEN = {'apt', 'dpkg', 'bash', 'dash', 'coreutils', 'python3', 'python3-minima
 APT_OPTIONS = ['-o', 'Acquire::AllowInsecureRepositories=false',
                '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
                '-o', 'Acquire::AllowWeakRepositories=false',
+               '-o', 'Acquire::Check-Date=true',
+               '-o', 'Acquire::Check-Valid-Until=true',
                '-o', 'APT::Get::AllowUnauthenticated=false',
                '-o', 'Dpkg::Options::=--force-confold',
                '-o', 'Dpkg::Options::=--force-confdef',
@@ -156,23 +158,33 @@ def validate_repository(uri, suite, components, fields=None):
     if (parsed.scheme != 'https' or parsed.hostname not in paths or
             parsed.path.rstrip('/') not in paths[parsed.hostname] or
             parsed.username or parsed.password or parsed.port not in (None, 443) or
-            parsed.query or parsed.fragment or suite not in SUITES):
+            parsed.query or parsed.fragment or suite not in SUITES or
+            (suite == 'trixie-security') != (parsed.path.rstrip('/') == '/debian-security')):
         raise StoreError('Разрешены только подписанные официальные репозитории Debian trixie.')
     if not components or not set(components).issubset(set(SOURCES[3:])):
         raise StoreError('Неизвестный раздел репозитория Debian.')
     fields = fields or {}
-    if any(fields.get(key, '').lower() in {'yes', 'true', '1'} for key in
+    if any(fields.get(key, 'no').lower() not in {'no', 'false', '0'} for key in
            ('trusted', 'allow-insecure', 'allow-weak', 'allow-downgrade-to-insecure')):
         raise StoreError('Нельзя отключать проверку подписи репозитория.')
-    key = fields.get('signed-by', '/usr/share/keyrings/debian-archive-keyring.gpg')
-    if key != '/usr/share/keyrings/debian-archive-keyring.gpg':
+    if any(fields.get(key, 'yes').lower() not in {'yes', 'true', '1'} for key in
+           ('check-date', 'check-valid-until')):
+        raise StoreError('Нельзя отключать проверку срока действия репозитория.')
+    if fields.get('signed-by') != '/usr/share/keyrings/debian-archive-keyring.gpg':
         raise StoreError('Источник должен использовать официальный ключ архива Debian.')
 
 
-def repositories():
+def source_field(fields, key, value):
+    key = key.strip().lower()
+    if not key or key in fields or key.endswith(('+', '-')):
+        raise StoreError('Некорректный или повторяющийся параметр источника Debian.')
+    fields[key] = value.strip()
+
+
+def repositories(config=Path('/etc/apt')):
     entries = []
-    directory = Path('/etc/apt/sources.list.d')
-    files = [Path('/etc/apt/sources.list')]
+    directory = config / 'sources.list.d'
+    files = [config / 'sources.list']
     files += sorted(directory.glob('*.list')) + sorted(directory.glob('*.sources'))
     for path in files:
         if not path.is_file():
@@ -186,7 +198,12 @@ def repositories():
                 match = re.fullmatch(r'deb(?:\s+\[([^\]]+)\])?\s+(\S+)\s+(\S+)\s+(.+)', line)
                 if not match:
                     raise StoreError('Не поддерживается строка источника: ' + path.name)
-                fields = dict(item.split('=', 1) for item in (match[1] or '').split())
+                fields = {}
+                for item in (match[1] or '').split():
+                    key, separator, value = item.partition('=')
+                    if not separator:
+                        raise StoreError('Некорректный параметр источника: ' + path.name)
+                    source_field(fields, key, value)
                 validate_repository(match[2], match[3], match[4].split(), fields)
                 entries.append({'uri': match[2], 'suite': match[3], 'components': match[4].split()})
         else:
@@ -198,11 +215,13 @@ def repositories():
                     if line[:1].isspace() or ':' not in line:
                         raise StoreError('Некорректный формат источника: ' + path.name)
                     key, value = line.split(':', 1)
-                    fields[key.lower()] = value.strip()
+                    source_field(fields, key, value)
                 if not fields or fields.get('enabled', 'yes').lower() == 'no':
                     continue
                 if fields.get('types') != 'deb':
                     raise StoreError('Магазин поддерживает только двоичные пакеты Debian.')
+                if not fields.get('uris') or not fields.get('suites'):
+                    raise StoreError('Не указан адрес или выпуск репозитория Debian.')
                 components = fields.get('components', '').split()
                 for uri in fields.get('uris', '').split():
                     for suite in fields.get('suites', '').split():
@@ -281,10 +300,10 @@ def pending():
 
 def require_healthy():
     if pending():
-        raise StoreError('Установка была прервана. Выполните «Восстановить зависимости».')
+        raise StoreError('Установка была прервана. Откройте «Приложения» и выберите проверку прерванной установки.')
     code, output = command(['dpkg', '--audit'], progress=False, accepted=None)
     if code or output.strip():
-        raise StoreError('Есть недонастроенные пакеты. Выполните «Восстановить зависимости».')
+        raise StoreError('Есть недонастроенные пакеты. Откройте «Хранилище и свободное место» и выберите проверку установки.')
 
 
 def cancellation(signum, frame):
@@ -545,7 +564,8 @@ def make_plan(request):
         else:
             # A full app update must not silently unfreeze the seed runtime.
             for package in packages:
-                if package.is_installed and package.name not in FROZEN and not package.essential:
+                if (package.is_installed and package.name not in FROZEN and not package.essential
+                        and not protected_name(package.name)):
                     version = selected_version(package, effective_source(package, source))
                     if version:
                         import apt_pkg
@@ -574,8 +594,9 @@ def make_plan(request):
     changes = changes_from_cache(packages)
     allowed_changes(changes, baseline())
     download = sum(item['download_bytes'] for item in changes)
-    required = required_space(changes, packages)
-    check_transaction_space(required, changes)
+    required = required_space(changes, packages) if changes else 0
+    if changes:
+        check_transaction_space(required, changes)
     require_snapshot(before)
     plan = {'format': 1, 'operation': operation, 'source': source, 'requested': requested,
             'changes': changes, 'snapshot': before, 'download_bytes': download,
@@ -717,8 +738,11 @@ def apply(data):
     save_registry(old, plan)
     journal['phase'] = 'complete'
     atomic_json(STATE / 'journal.json', journal)
+    message = {'install': 'Пакеты установлены и проверены.',
+               'upgrade': 'Пакеты обновлены и проверены.',
+               'remove': 'Пакеты удалены. Состояние зависимостей проверено.'}
     return {'changed': True, 'cancel_requested': CANCELLED, 'changes': plan['changes'],
-            'message': 'Пакеты установлены и проверены.'}
+            'message': message[plan['operation']]}
 
 
 def repair():
@@ -737,18 +761,21 @@ def repair():
     if journal:
         allowed_changes(changes, baseline())
         current = cache(journal['plan']['source'])
-        unfinished = False
+        unfinished = []
         for item in changes:
             package = current.get(item['package'])
             actual = package.installed.version if package and package.is_installed else None
             if actual != item['to_version']:
-                unfinished = True
-                break
+                unfinished.append(item)
         # A crash after dpkg/verification can leave only the registry commit.
         # Do not require the original installation budget after it was consumed.
         if unfinished:
             check_transaction_space(journal['plan']['required_bytes'], changes)
-            command(apt_arguments(journal['plan']))
+            # Already completed steps will not appear in APT's simulation. Only
+            # permit the outstanding subset of the originally approved changes.
+            remaining = {**journal['plan'], 'changes': unfinished}
+            simulate(remaining)
+            command(apt_arguments(remaining))
     if journal and 'previous_manual' in journal:
         automatic = [item['package'] for item in changes if item['to_version'] and
                      item['package'] not in set(journal['previous_manual']) |

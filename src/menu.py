@@ -21,6 +21,17 @@ import toolkit
 import smart
 from network import network_menu, network_tool
 
+MAIN_MENU = [
+    ('Запустить систему', 'iso', 'Выберите образ ISO на флешке. Для запуска компьютер перезагрузится.'),
+    ('Инструменты', 'tools', 'Работа с файлами, накопителями и восстановлением данных.'),
+    ('Диагностика', 'diagnostics', 'Сведения о компьютере, проверка оборудования и отчёты.'),
+    ('Приложения', 'apps', 'Магазин Debian, установленные программы и место на флешке.'),
+    ('Утилиты', 'utilities', 'Размер текста и контраст меню, мышь, терминал и экранный диктор Orca.'),
+    ('Питание', 'power', 'Сохранение данных, безопасное выключение и перезапуск.'),
+    ('Настройки голоса', 'voice', 'Голос, громкость, скорость речи и звуковое устройство.'),
+    ('Справка', 'help', 'Управление с клавиатуры и инструкции по работе с FlashOS.')]
+
+
 def return_to_usb():
     """Request the current UEFI boot entry once; never change BootOrder."""
     if not Path('/sys/firmware/efi').exists():
@@ -90,9 +101,12 @@ def iso_menu(ui, root, checksums=False):
     while True:
         images = discover(root, 'uefi' if Path('/sys/firmware/efi').exists() else 'bios')
         selected = ui.choose('Контрольная сумма ISO' if checksums else 'Запустить систему',
-            [(image.title + ('. ' + image.reason if not image.bootable else ''), image) for image in images],
+            [(image.title + ('. ' + image.reason if not image.bootable else ''), image,
+              f'{image.relative} · {image.size / 1024**2:.1f} МиБ · ' +
+              (', '.join(mode.upper() for mode in image.modes) or 'Режим загрузки не определён'))
+             for image in images],
             'Стрелки — выбор образа. Enter — ' + ('проверка суммы. ' if checksums else 'запуск. ') +
-            'F5 перечитывает папку ISO. Escape — главное меню.', refresh=True)
+            'F3 — путь, размер и режимы загрузки. F5 перечитывает папку ISO. Escape — назад.', refresh=True)
         if selected is None:
             return
         if selected == '__refresh__':
@@ -313,7 +327,8 @@ def voice_menu(ui):
         elif key == 'output':
             ui.speech.next_output()
         elif key == 'reset' and ui.confirm('Вернуть стандартные настройки голоса?'):
-            ui.change_settings({key: value for key, value in DEFAULTS.items() if key != 'pointer'},
+            ui.change_settings({key: value for key, value in DEFAULTS.items()
+                                if key in ('voice', 'rate', 'pitch', 'volume', 'signals', 'progress_seconds')},
                                'Стандартные настройки голоса восстановлены')
         elif key == 'licenses':
             ui.message('Голоса', 'Елена, Ирина, Анна, Александр и Юрий — голоса RHVoice. '
@@ -415,15 +430,7 @@ def run_menu(screen, root, speech, demo, state_root, settings):
                     manager(ui).startup()
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     ui.speech.say('Сохранённая сеть не подключена. Откройте Инструменты и настройки сети. ' + str(error))
-            choice = ui.choose('Главное меню', [
-                ('Запустить систему', 'iso', 'Выберите загрузочный образ на флешке и способ запуска.'),
-                ('Инструменты', 'tools', 'Работа с файлами, накопителями и восстановлением данных.'),
-                ('Диагностика', 'diagnostics', 'Сведения о компьютере, проверка оборудования и отчёты.'),
-                ('Приложения', 'apps', 'Магазин Debian, установленные программы и место на флешке.'),
-                ('Утилиты', 'utilities', 'Размер текста, контрастность и доступность приложений.'),
-                ('Питание', 'power', 'Сохранение данных, безопасное выключение и перезапуск.'),
-                ('Настройки голоса', 'voice', 'Голос, громкость, скорость речи и звуковое устройство.'),
-                ('Справка', 'help', 'Управление с клавиатуры и инструкции по работе с FlashOS.')])
+            choice = ui.choose('Главное меню', MAIN_MENU)
             if choice is None:
                 continue
             if choice in ('iso', 'tools', 'power'):

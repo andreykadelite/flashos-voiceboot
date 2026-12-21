@@ -7,7 +7,6 @@ import unittest
 import sys
 from unittest import mock
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 spec = importlib.util.spec_from_file_location(
     'store_packages', Path(__file__).resolve().parents[1] / 'src/store_packages.py')
@@ -16,6 +15,28 @@ spec.loader.exec_module(store)
 
 
 class PackageStoreTests(unittest.TestCase):
+    def test_completed_transaction_reports_the_actual_operation(self):
+        for operation, verb in (('install', 'установлены'), ('upgrade', 'обновлены'), ('remove', 'удалены')):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                change = {'package': 'editor', 'action': operation,
+                          'to_version': None if operation == 'remove' else '2'}
+                plan = {'format': 1, 'operation': operation, 'source': 'all', 'requested': ['editor'],
+                        'changes': [change], 'snapshot': {}, 'required_bytes': 100, 'download_bytes': 0,
+                        'transaction_id': 'a' * 32}
+                with mock.patch.object(store, 'STATE', Path(directory)), \
+                        mock.patch.object(store, 'require_healthy'), mock.patch.object(store, 'require_snapshot'), \
+                        mock.patch.object(store, 'make_plan', return_value=plan), \
+                        mock.patch.object(store, 'check_transaction_space'), mock.patch.object(store, 'simulate'), \
+                        mock.patch.object(store, 'command', return_value=(0, 'editor')), \
+                        mock.patch.object(store, 'verify_packages') as verify:
+                    store.atomic_json(store.STATE / 'base-packages.json', [])
+                    store.atomic_json(store.STATE / 'state.json', {'format': 1, 'packages': ['editor']})
+                    result = store.apply(plan)
+                    self.assertTrue(result['changed'])
+                    self.assertIn(verb, result['message'])
+                    self.assertEqual('editor' in store.registry(), operation != 'remove')
+                    verify.assert_called_once_with([change])
+
     def test_updates_include_dependencies_when_the_application_version_is_unchanged(self):
         class Cache(dict):
             def __iter__(self):
@@ -126,19 +147,68 @@ class PackageStoreTests(unittest.TestCase):
 
     def test_official_sources_reject_mixed_suites_and_disabled_signatures(self):
         uri = 'https://deb.debian.org/debian'
-        store.validate_repository(uri, 'trixie', ['main', 'non-free'])
+        binding = {'signed-by': '/usr/share/keyrings/debian-archive-keyring.gpg'}
+        store.validate_repository(uri, 'trixie', ['main', 'non-free'], binding)
+        store.validate_repository(uri + '-security', 'trixie-security', ['main'], binding)
         for change in (
             {'uri': 'http://deb.debian.org/debian'},
             {'uri': 'https://deb.debian.org.evil/debian'},
             {'uri': 'https://deb.debian.org/debian?another=repo'},
             {'suite': 'unstable'},
             {'suite': 'testing'},
-            {'fields': {'trusted': 'yes'}},
-            {'fields': {'allow-insecure': 'true'}},
+            {'suite': 'trixie-security'},
+            {'fields': {}},
+            {'fields': {**binding, 'trusted': 'yes'}},
+            {'fields': {**binding, 'allow-insecure': 'true'}},
+            {'fields': {**binding, 'check-date': 'no'}},
+            {'fields': {**binding, 'check-valid-until': 'false'}},
             {'fields': {'signed-by': '/tmp/custom-key.gpg'}},
         ):
             with self.subTest(change=change), self.assertRaises(store.StoreError):
-                store.validate_repository(**({'uri': uri, 'suite': 'trixie', 'components': ['main']} | change))
+                store.validate_repository(**({'uri': uri, 'suite': 'trixie', 'components': ['main'],
+                                              'fields': binding} | change))
+
+    def test_both_apt_source_formats_require_unambiguous_archive_key_and_date_checks(self):
+        keyring = '/usr/share/keyrings/debian-archive-keyring.gpg'
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder)
+            (config / 'sources.list.d').mkdir()
+            legacy = config / 'sources.list'
+            modern = config / 'sources.list.d/safe.sources'
+            legacy_line = f'deb [signed-by={keyring}] https://deb.debian.org/debian trixie main'
+            modern_stanza = ('Types: deb\nURIs: https://security.debian.org/debian-security\n'
+                             f'Suites: trixie-security\nComponents: main\nSigned-By: {keyring}\n')
+            legacy.write_text(legacy_line)
+            modern.write_text(modern_stanza)
+            self.assertEqual([repo['suite'] for repo in store.repositories(config)], ['trixie', 'trixie-security'])
+            for entry in ('trusted=yes trusted=no', 'allow-weak=on', 'check-date=no', 'signed-by=/other'):
+                legacy.write_text(legacy_line.replace(']', ' ' + entry + ']'))
+                with self.subTest(entry=entry), self.assertRaises(store.StoreError):
+                    store.repositories(config)
+            legacy.write_text(legacy_line)
+            for entry in ('SIGNED-BY: /other', 'Check-Valid-Until: no', 'Trusted: yes\nTrusted: no'):
+                modern.write_text(modern_stanza + entry)
+                with self.subTest(entry=entry), self.assertRaises(store.StoreError):
+                    store.repositories(config)
+
+    def test_partial_repair_resimulates_only_remaining_changes_before_any_apt_write(self):
+        done = {'package': 'installed', 'action': 'install', 'to_version': '2'}
+        pending = {'package': 'remaining', 'action': 'install', 'to_version': '2'}
+        plan = {'source': 'stable', 'changes': [done, pending], 'required_bytes': 100}
+        packages = mock.MagicMock()
+        packages.get.side_effect = {'installed': SimpleNamespace(
+            is_installed=True, installed=SimpleNamespace(version='2'))}.get
+        with mock.patch.object(store, 'pending', return_value={'phase': 'applying', 'plan': plan}), \
+                mock.patch.object(store, 'cache', return_value=packages), \
+                mock.patch.object(store, 'baseline', return_value=set()), \
+                mock.patch.object(store, 'changes_from_cache', return_value=[]), \
+                mock.patch.object(store, 'command', return_value=(0, '')) as command, \
+                mock.patch.object(store, 'check_transaction_space'), \
+                mock.patch.object(store, 'simulate', side_effect=store.StoreError('Plan changed')) as simulate:
+            with self.assertRaisesRegex(store.StoreError, 'Plan changed'):
+                store.repair()
+        simulate.assert_called_once_with({**plan, 'changes': [pending]})
+        self.assertEqual([call.args[0] for call in command.call_args_list], [['dpkg', '--configure', '-a']])
 
     def test_snapshot_includes_content_not_just_status_and_mtime(self):
         with tempfile.TemporaryDirectory() as directory:

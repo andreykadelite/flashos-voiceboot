@@ -219,19 +219,72 @@ class TerminalWindowTests(unittest.TestCase):
         self.assertFalse(any('QA_DELAYED_FRAMEFlashOS' in value for value in self.speech.calls))
         self.window.prompt_serial = actual_serial
 
+    def test_readline_erasing_editor_cannot_promote_a_previous_prompt_to_the_new_serial(self):
+        self.command("printf 'QA_OLDER_OUTPUT\\n'", 'QA_OLDER_OUTPUT')
+        self.type_text('true')
+        self.window.remember_submission()
+        self.window.options['prompt_mode'] = 'always'
+        serial = self.window.session.prompt_serial()
+        prompt = self.window.session.prompt_text()
+        start = self.window.submitted_row
+        self.assertGreater(start, 0)
+        lines = self.window.screen_lines(0, start)
+        self.speech.calls.clear()
+        with patch.object(self.window.session, 'prompt_serial', return_value=serial + 1), \
+                patch.object(self.window, 'screen_lines', return_value=lines[:-1] + ['']) as frame:
+            self.window.poll()
+            self.assertEqual(self.window.prompt_serial, serial)
+            frame.return_value = lines + ['QA_NEW_OUTPUT' + prompt]
+            with patch.object(self.window.terminal, 'get_cursor_position', return_value=(0, start + 1)):
+                self.window.poll()
+            self.assertEqual(self.window.prompt_serial, serial + 1)
+            self.window.reader.tick()
+            self.window.reader.tick()
+            self.assertEqual(self.speech.calls, ['QA_NEW_OUTPUT', prompt.strip()])
+        self.window.prompt_serial = serial
+        self.keys('ctrl+c')
+
+    def test_readline_rollback_keeps_previous_unchanged_commands_silent_while_busy(self):
+        self.command("printf 'QA_OLDER_OUTPUT\\n'", 'QA_OLDER_OUTPUT')
+        self.paste_draft('echo ' + 'X' * 84)
+        self.wait_for(lambda: self.window.last_cursor_row > self.window.prompt_row, 'wrapped second editor')
+        self.speech.calls.clear()
+        row = self.window.prompt_row
+        lines = self.window.screen_lines(0, row)
+        self.assertIn("printf 'QA_OLDER_OUTPUT\\n'", lines[0])
+        # bind -x briefly erases the wrapped editor before PS1 is ready. The
+        # first command is still on the same row and must remain masked.
+        with patch.object(self.window.session, 'state', return_value=False), \
+                patch.object(self.window, 'screen_lines', return_value=lines[:-1] + ['']) as frame, \
+                patch.object(self.window.terminal, 'get_cursor_position', return_value=(0, row)):
+            self.window.poll()
+            self.window.reader.tick()
+            self.assertEqual(self.speech.calls, [])
+            frame.return_value = lines[:-1] + ['QA_NEW_OUTPUT']
+            self.window.poll()
+            self.window.reader.tick()
+            self.assertEqual(self.speech.calls, ['QA_NEW_OUTPUT'])
+        self.keys('ctrl+c')
+
     def test_prompt_path_with_delimiter_and_wrapping_is_not_mistaken_for_input_or_output(self):
         folder = Path(self.temporary.name) / ('qa # path ' + 'x' * 90)
         folder.mkdir()
         self.window.resize(640, 480)
         self.pump(.2)
-        self.type_text("cd '" + str(folder) + "'")
+        # Repeated key-down events can autorepeat under load. This fixture
+        # requires the exact directory name, not a keyboard timing test.
+        self.paste_draft("cd '" + str(folder) + "'")
         self.keys('Return')
-        self.wait_for(lambda: str(folder) in (self.window.session.prompt_text() or ''), 'exact prompt with delimiter')
-        self.pump(.3)
+        prompt = 'FlashOS ' + str(folder) + ' # '
+        self.wait_for(lambda: self.window.session.prompt_text() == prompt and self.screen().endswith(prompt)
+                      and self.window.prompt_serial == self.window.session.prompt_serial()
+                      and self.window.reader.pending_count == 0, 'exact prompt with delimiter')
         self.window.options['prompt_mode'] = 'always'
         self.speech.calls.clear()
         serial = self.window.session.prompt_serial()
         self.type_text("printf 'QA_WRAPPED_PROMPT'")
+        self.wait_for(lambda: self.screen().endswith(prompt + "printf 'QA_WRAPPED_PROMPT'"),
+                      'command at wrapped prompt')
         self.keys('Return')
         self.wait_for(lambda: self.window.session.prompt_serial() > serial, 'wrapped prompt generation')
         self.pump(.4)
@@ -242,6 +295,26 @@ class TerminalWindowTests(unittest.TestCase):
         self.keys('Up')
         self.pump(.3)
         self.assertEqual(self.speech.calls, ["printf 'QA_WRAPPED_PROMPT'"])
+        self.keys('ctrl+c')
+
+    def test_poll_before_history_redraw_never_reads_the_recalled_command_as_output(self):
+        command = "printf 'QA_RECALLED\\n'"
+        self.command(command, 'QA_RECALLED')
+        self.window.echo_mode = 'words'
+        self.speech.calls.clear()
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.keyval = Gdk.KEY_Up
+        event.state = Gdk.ModifierType(0)
+        self.window.key(self.window.terminal, event)
+        self.window.poll()  # GTK has delivered Up but Bash has not redrawn the line yet.
+        self.pump(.06)
+        self.assertEqual(self.speech.calls, [])
+        self.window.terminal.feed_child(b'\x1b[A')
+        self.wait_for(lambda: command in self.speech.calls, 'history after delayed redraw')
+        self.pump(.25)
+        self.assertEqual(self.speech.calls, [command])
+        self.window.terminal.feed(b'\r\nQA_AFTER_RECALL\r\n')
+        self.wait_for(lambda: 'QA_AFTER_RECALL' in self.speech.calls, 'background after history')
         self.keys('ctrl+c')
 
     def test_program_output_resembling_prompt_is_read_and_fast_commands_repeat_prompt_when_requested(self):
@@ -272,6 +345,42 @@ class TerminalWindowTests(unittest.TestCase):
         self.command("printf 'QA_NO_COMMAND_ECHO\\n'", 'QA_NO_COMMAND_ECHO')
         self.wait_for(lambda: 'QA_NO_COMMAND_ECHO' in self.speech.calls, 'output with submitted echo off')
         self.assertFalse(any(text.startswith('Команда:') for text in self.speech.calls))
+
+    def test_tab_announces_each_preference_name_and_value_once(self):
+        from terminal_preferences import BOOL_LABELS, OPTIONS
+        self.speech.calls.clear()
+        self.keys('ctrl+shift+p')
+        self.wait_for(lambda: any('Озвучка ввода. Символы' in text for text in self.speech.calls),
+                      'initial field and value')
+        for key in list(OPTIONS)[1:] + list(BOOL_LABELS):
+            with self.subTest(key=key):
+                control = self.window.preference_controls[key]
+                if key in OPTIONS:
+                    expected = OPTIONS[key][0] + '. ' + control.get_active_text()
+                else:
+                    expected = BOOL_LABELS[key] + ('. Включено' if control.get_active() else '. Выключено')
+                self.speech.calls.clear()
+                self.keys('Tab')
+                self.wait_for(lambda: bool(self.speech.calls), 'preference announcement')
+                self.assertEqual(self.speech.calls, [expected])
+        self.keys('Escape')
+
+    def test_utilities_launch_announces_initial_setting_instead_of_interrupting_it_with_welcome(self):
+        from terminal_preferences import TerminalPreferences
+        self.window.finish()
+        self.pump(.15)
+        prefs = TerminalPreferences()
+        prefs.save({'auto_read': False, 'input_echo': 'both'})
+        self.speech.calls.clear()
+        self.window = TerminalWindow(self.speech, self.temporary.name, windowed=True,
+                                     preferences=prefs, open_preferences=True)
+        self.wait_for(lambda: self.window.alive and self.window.dialog is not None, 'utilities settings dialog')
+        self.pump(.3)
+        self.assertEqual(self.window.auto_button.get_label(), 'Авточтение: выкл')
+        self.assertTrue(any('Озвучка ввода. Символы и слова' in text for text in self.speech.calls))
+        self.assertFalse(any(text.startswith('Терминал Bash.') for text in self.speech.calls))
+        self.keys('Escape')
+        self.assertTrue(self.window.reader.paused)
 
     def test_single_step_zoom_persists_and_preferences_can_reopen_at_that_size(self):
         from terminal_preferences import OPTIONS, TerminalPreferences
@@ -368,6 +477,15 @@ class TerminalWindowTests(unittest.TestCase):
                        check=True, timeout=5)
         self.pump(.08)
 
+    def paste_draft(self, text):
+        """Insert an exact fixture through the real clipboard, Bash and VTE."""
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clipboard.set_text(text, -1)
+        prompt = self.window.session.prompt_text()
+        self.window.paste()
+        self.wait_for(lambda: self.screen().endswith(prompt + text)
+                      and self.window.editor_length() == len(prompt + text), 'complete draft and editor mask')
+
     def screen(self):
         _, row = self.window.terminal.get_cursor_position()
         return self.window.text_range(max(0, row - 199), row)
@@ -455,11 +573,188 @@ class TerminalWindowTests(unittest.TestCase):
         self.keys('ctrl+c')
         self.wait_for(self.window.session.state, 'prompt after draft cancellation')
 
+    def test_resize_and_zoom_do_not_read_a_private_wrapped_draft(self):
+        self.window.resize(640, 480)
+        self.pump(.25)
+        self.speech.calls.clear()
+        self.type_text('PRIVATE_ECHO_DRAFT_01' * 5)
+        self.pump(.25)
+        self.assertNotIn('PRIVATE', '\n'.join(self.speech.calls))
+        self.window.resize(1100, 760)
+        self.pump(.25)
+        self.assertNotIn('PRIVATE', '\n'.join(self.speech.calls))
+        self.window.resize(640, 480)
+        self.pump(.25)
+        self.assertNotIn('PRIVATE', '\n'.join(self.speech.calls))
+        self.keys('ctrl+plus')
+        self.pump(.25)
+        self.assertNotIn('PRIVATE', '\n'.join(self.speech.calls))
+        self.keys('ctrl+c')
+        self.wait_for(self.window.session.state, 'prompt after private draft cancellation')
+        self.command("printf 'QA_AFTER_REFLOW\\n'", 'QA_AFTER_REFLOW')
+        self.wait_for(lambda: 'QA_AFTER_REFLOW' in self.speech.calls, 'new output after reflow')
+        self.assertNotIn('PRIVATE', '\n'.join(self.speech.calls))
+
+    def test_vte_rewrap_then_readline_redraw_of_same_draft_are_both_silent(self):
+        draft = 'PRIVATE_ECHO_DRAFT_01' * 5
+        self.speech.calls.clear()
+        self.paste_draft(draft)
+        self.window.last_input = 0  # SIGWINCH can arrive long after the last key.
+        editor = self.window.session.prompt_text() + draft
+        self.assertEqual(self.screen(), editor)
+        def wrap(text, width):
+            return [text[i:i + width] for i in range(0, len(text), width)]
+        narrow = wrap(editor, 54)
+        wide = wrap(editor, 96)
+        def frame(width, lines):
+            with patch.object(self.window.terminal, 'get_column_count', return_value=width), \
+                    patch.object(self.window.terminal, 'get_cursor_position', return_value=(0, len(lines) - 1)), \
+                    patch.object(self.window, 'screen_lines', return_value=lines):
+                self.window.poll()
+                self.window.reader.tick()
+        # Observed X11 frames. VTE reflows the previous screen before Bash
+        # redraws on a different row or moves its cursor back up.
+        frame(54, narrow)
+        frame(54, narrow[:1] + narrow)
+        frame(96, wrap(narrow[0] + editor, 96))
+        frame(96, wide)
+        frame(54, narrow[:1])
+        frame(54, narrow)
+        self.assertEqual(self.speech.calls, [])
+        frame(54, narrow + ['QA_GENUINE_OUTPUT'])
+        self.assertEqual(self.speech.calls, ['QA_GENUINE_OUTPUT'])
+        self.keys('ctrl+c')
+
+    def test_poll_before_first_vte_frame_and_partial_wraps_keep_a_private_draft_silent(self):
+        self.window.resize(640, 480)
+        self.pump(.25)
+        self.speech.calls.clear()
+        draft = 'PRIVATE_ECHO_DRAFT_01' * 5
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(draft, -1)
+        with patch.object(self.window.terminal, 'paste_text') as insert:
+            self.window.paste()
+            insert.assert_called_once_with(draft)
+        self.window.poll()  # No PTY frame yet.
+        self.window.terminal.feed_child(draft[:18].encode())
+        self.wait_for(lambda: draft[:18] in self.screen(), 'first part of a delayed draft')
+        self.pump(.2)
+        self.window.terminal.feed_child(draft[18:].encode())
+        self.wait_for(lambda: draft in self.screen(), 'remaining wraps')
+        self.pump(.2)
+        self.assertEqual(self.speech.calls, [])
+        self.window.terminal.feed(b'\r\nQA_NEW_BACKGROUND\r\n')
+        self.wait_for(lambda: 'QA_NEW_BACKGROUND' in self.speech.calls, 'background after delayed draft')
+        self.keys('ctrl+c')
+
+    def test_return_before_first_editor_frame_does_not_repeat_a_wrapped_command(self):
+        self.window.resize(640, 480)
+        self.pump(.25)
+        self.window.options['speak_commands'] = False
+        self.speech.calls.clear()
+        command = "printf 'QA_FAST_RESULT\\n' # " + 'PRIVATE_FAST' * 12
+        # Send both events before pumping GTK to reproduce a slow VTE redraw.
+        subprocess.run(['xdotool', 'type', '--clearmodifiers', '--delay', '0', '--', command],
+                       check=True, timeout=5)
+        subprocess.run(['xdotool', 'key', '--clearmodifiers', 'Return'], check=True, timeout=5)
+        self.wait_for(lambda: 'QA_FAST_RESULT' in self.screen().splitlines() and self.window.session.state(),
+                      'accepted rapid command')
+        self.pump(.3)
+        self.assertEqual(self.speech.calls, ['QA_FAST_RESULT'])
+
     def test_audio_hotkeys_delegate_output_selection_and_stop_speech(self):
         self.keys('ctrl+shift+F6')
         self.assertEqual(self.speech.outputs_advanced, 1)
         self.keys('ctrl+shift+F7')
         self.assertTrue(self.window.reader.stopped)
+
+    def test_dismissing_dialogs_preserves_automatic_output_and_audio_keys_still_work(self):
+        for key in ('ctrl+shift+F1', 'ctrl+shift+p', 'ctrl+shift+q'):
+            with self.subTest(key=key):
+                self.keys(key)
+                self.wait_for(lambda: self.window.dialog is not None, 'opened modal dialog')
+                self.keys('Escape')
+                self.wait_for(lambda: self.window.dialog is None, 'closed modal dialog')
+                self.assertFalse(self.window.reader.stopped)
+                self.assertTrue(self.window.terminal.is_focus())
+        self.window.terminal.feed(b'\r\nQA_AFTER_DIALOG\r\n')
+        self.wait_for(lambda: 'QA_AFTER_DIALOG' in self.speech.calls, 'new output after Escape')
+        self.keys('ctrl+shift+F1')
+        self.keys('ctrl+shift+F6')
+        self.assertEqual(self.speech.outputs_advanced, 1)
+        self.keys('ctrl+shift+F7')
+        self.assertTrue(self.window.reader.stopped)
+        self.keys('Escape')
+        self.keys('ctrl+shift+p')
+        self.keys('Escape')
+        self.assertTrue(self.window.reader.stopped)
+
+    def test_history_echo_preserves_an_explicit_stop(self):
+        self.command("printf 'QA_STOP_HISTORY\\n'", 'QA_STOP_HISTORY')
+        self.window.echo_mode = 'characters'
+        self.keys('ctrl+shift+space')
+        self.speech.calls.clear()
+        self.keys('Up')
+        self.wait_for(lambda: "printf 'QA_STOP_HISTORY\\n'" in self.speech.calls, 'echo recalled command')
+        self.assertTrue(self.window.reader.stopped)
+        self.assertFalse(self.window.reader.enqueue_output('Must stay silent'))
+        self.keys('ctrl+c')
+
+    def test_manual_reading_respects_punctuation_without_altering_history_or_screen(self):
+        self.command("printf 'one_two/three\\n'", 'one_two/three')
+        self.window.options['punctuation'] = 'all'
+        self.speech.calls.clear()
+        expected = 'one подчёркивание two косая черта three'
+        self.keys('ctrl+shift+Up')
+        self.wait_for(lambda: expected in self.speech.calls, 'spoken punctuation in history')
+        self.assertTrue(self.window.status.get_text().endswith('one_two/three'))
+        self.assertEqual(self.window.review_lines[self.window.review_row], 'one_two/three')
+        self.keys('ctrl+shift+r')
+        self.wait_for(lambda: any(text.startswith('Экран.') and expected in text for text in self.speech.calls),
+                      'spoken punctuation on screen')
+        self.type_text('one_two/three')
+        self.wait_for(lambda: self.screen().endswith(self.window.session.prompt_text() + 'one_two/three'),
+                      'rendered draft before reading the cursor line')
+        self.assertTrue(self.window.status.get_text().startswith('Авточтение:'))
+        self.speech.calls.clear()
+        self.keys('ctrl+shift+l')
+        self.wait_for(lambda: any(text.endswith(expected) for text in self.speech.calls), 'spoken punctuation on line')
+        self.keys('ctrl+c')
+
+    def test_middle_paste_handles_each_press_once_and_respects_disabled_preference(self):
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_PRIMARY)
+        clipboard.set_text('QA_MIDDLE', -1)
+        self.assertEqual(clipboard.wait_for_text(), 'QA_MIDDLE')
+        terminal = self.window.terminal
+        x, y = terminal.translate_coordinates(self.window, terminal.get_allocated_width() // 3,
+                                               terminal.get_allocated_height() // 3)
+        _, px, py = self.window.get_window().get_origin()
+        pointer = self.window.get_display().get_default_seat().get_pointer()
+        subprocess.run(['xdotool', 'mousemove', str(px + x), str(py + y)], check=True, timeout=5)
+        self.wait_for(lambda: pointer.get_position()[1:] == (px + x, py + y), 'pointer over terminal')
+        with subprocess.Popen(['xdotool', 'click', '--repeat', '2', '--delay', '40', '2']) as click:
+            self.wait_for(lambda: click.poll() is not None, 'middle click sequence', timeout=5)
+            self.assertEqual(click.returncode, 0)
+        self.wait_for(lambda: self.screen().count('QA_MIDDLE') >= 2, 'two physical button presses')
+        self.window.options['middle_paste'] = False
+        subprocess.run(['xdotool', 'click', '2'], check=True, timeout=5)
+        self.pump(.25)
+        self.assertEqual(self.screen().count('QA_MIDDLE'), 2)
+        self.assertFalse(any('QA_MIDDLE' in text for text in self.speech.calls))
+        self.keys('ctrl+c')
+
+    def test_shortcut_on_read_only_usb_keeps_in_session_preferences_consistent(self):
+        with patch.object(self.window.preferences, 'save', side_effect=OSError('read only')):
+            self.keys('ctrl+plus')
+            self.keys('ctrl+shift+a')
+            self.keys('ctrl+shift+e')
+        self.assertEqual(self.window.options['font_size'], self.window.font_size)
+        self.assertEqual(self.window.options['input_echo'], self.window.echo_mode)
+        self.assertFalse(self.window.options['auto_read'])
+        self.keys('ctrl+shift+p')
+        self.assertFalse(self.window.preference_controls['auto_read'].get_active())
+        self.assertEqual(self.window.preference_controls['font_size'].get_active_text(), str(self.window.font_size))
+        self.keys('Escape')
+        self.assertTrue(self.window.reader.paused)
 
     def test_primary_paste_draft_is_silent_with_input_echo_off(self):
         draft = 'QA_PRIMARY_DRAFT_' + 'privateDraftSegment' * 16
@@ -493,6 +788,16 @@ class TerminalWindowTests(unittest.TestCase):
                     self.assertGreaterEqual(y, 0)
                     self.assertLessEqual(x + allocation.width, actual_width)
                     self.assertLessEqual(y + allocation.height, actual_height)
+
+    def test_long_unbroken_history_line_does_not_expand_a_small_screen(self):
+        self.window.resize(640, 480)
+        self.pump(.2)
+        self.window.review_lines = ['x' * 500]
+        self.window.review(edge='first')
+        self.pump(.2)
+        self.assertEqual(tuple(self.window.get_size()), (640, 480))
+        self.assertLessEqual(self.window.status.get_allocation().width, 640)
+        self.assertGreater(self.window.terminal.get_row_count(), 1)
 
     def test_retained_scrollback_review_and_visible_screen_are_readable_after_ring_discard(self):
         self.command("printf 'QA_SCROLL_%05d\\n' {1..5100}", 'QA_SCROLL_05100')

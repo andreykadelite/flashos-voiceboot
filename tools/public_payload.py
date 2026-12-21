@@ -74,7 +74,8 @@ def public_inventory(root):
 def documentation(root):
     names = public_inventory(root)
     selected = {name: name for name in names if name.startswith(
-        ('docs/ru/', 'docs/en/', 'docs/images/', 'licenses/', 'metadata/'))}
+        ('docs/ru/', 'docs/en/', 'docs/images/', 'licenses/', 'metadata/'))
+        or name in ('docs/VOICE-LICENSES.md', 'docs/HELP-RU.md')}
     selected.update({name: name for name in ROOT_DOCS})
     selected['README-FlashOS.md'] = 'README.md'
     for name in set(selected.values()):

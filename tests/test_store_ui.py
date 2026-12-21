@@ -61,7 +61,9 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(result_json('Download 20%\n{"format":1,"ok":true,"data":{"entries":[]}}\n'), {'entries':[]})
 
     def test_backend_error_and_truncation_never_report_success(self):
-        for output in ['{"format":1,"ok":false,"error":"Недостаточно места"}', '{"format":1,"ok":true']:
+        for output in ['{"format":1,"ok":false,"error":"Недостаточно места"}', '{"format":1,"ok":true',
+                       '{"format":true,"ok":true,"data":{}}', '{"format":1,"ok":"yes","data":{}}',
+                       '{"format":1,"ok":true,"data":[]}']:
             with self.assertRaises(RuntimeError): result_json(output)
 
     def test_backend_entries_and_empty_list_shapes(self):
@@ -70,6 +72,20 @@ class ResultTests(unittest.TestCase):
 
 
 class ConfirmationTests(unittest.TestCase):
+    def test_install_that_also_removes_apps_announces_removals_before_confirmation(self):
+        from unittest.mock import Mock
+        store = object.__new__(ApplicationStore)
+        store.source = 'stable'
+        store.ui = Mock()
+        store.ui.focus = {}
+        store.ui.choose.return_value = False
+        store.task = Mock(return_value={'changes': [
+            {'package': 'editor', 'action': 'install', 'to_version': '2'},
+            {'package': 'other-editor', 'action': 'remove', 'from_version': '1', 'to_version': None}]})
+        self.assertFalse(store.transaction('install', ['editor']))
+        self.assertIn('К удалению: 1. other-editor', store.ui.choose.call_args.args[0])
+        self.assertEqual(store.task.call_count, 1)
+
     def test_cancelled_plan_does_not_start_apply(self):
         store = object.__new__(ApplicationStore)
         store.source = 'stable'

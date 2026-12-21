@@ -34,10 +34,12 @@ class TextTests(unittest.TestCase):
             rgb = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
             linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in rgb]
             return sum(value * factor for value, factor in zip(linear, (.2126, .7152, .0722)))
-        for first, second, minimum in [('ink', 'surface', 7), ('muted', 'background', 4.5),
-                                       ('surface', 'selected', 7), ('focus', 'selected', 3)]:
-            values = sorted([luminance(graphical.COLORS[first]), luminance(graphical.COLORS[second])])
-            self.assertGreaterEqual((values[1] + .05) / (values[0] + .05), minimum)
+        for palette in (graphical.COLORS, graphical.HIGH_CONTRAST):
+            for first, second, minimum in [('ink', 'surface', 7), ('muted', 'background', 4.5),
+                                           ('surface', 'selected', 7), ('focus', 'selected', 3),
+                                           ('control', 'background', 3)]:
+                values = sorted([luminance(palette[first]), luminance(palette[second])])
+                self.assertGreaterEqual((values[1] + .05) / (values[0] + .05), minimum)
 
 
 @unittest.skipUnless(graphical is not None and (os.name == 'nt' or os.environ.get('DISPLAY')), 'Real Tk display required')
@@ -47,6 +49,44 @@ class DisplayTests(unittest.TestCase):
 
     def tearDown(self):
         self.screen.close()
+
+    def test_scale_and_contrast_keep_long_selection_and_actions_on_screen(self):
+        screen = self.screen
+        for width, height in ((640, 480), (800, 600), (860, 660), (1280, 800), (1920, 1080)):
+            screen.root.geometry(f'{width}x{height}')
+            screen.root.update()
+            for scale in (100, 125, 150, 200):
+                with self.subTest(width=width, height=height, scale=scale):
+                    screen.configure_display(scale, scale >= 150)
+                    screen.render('Магазин приложений ' * 10, ['Текст', 'Широкий путь ' * 42], 1,
+                                  'Длинный статус ' * 15, tabs=('Доступные', 'Установленные', 'Обновления'),
+                                  detail='Полное описание ' * 15)
+                    footer = dict(screen.layout_bounds)['footer'][1]
+                    self.assertIn(1, [row[2] for row in screen.regions])
+                    for kind, (x, y, right, bottom) in screen.layout_bounds:
+                        if kind == 'text':
+                            self.assertGreaterEqual(min(x, y), 0)
+                            self.assertLessEqual(right, width)
+                            self.assertLessEqual(bottom, height)
+                        elif kind == 'row-text':
+                            self.assertLess(bottom, footer)
+                    self.assertTrue(all(b - t >= 44 for _, _, t, b, _ in screen.action_regions))
+
+    def test_double_click_uses_original_row_after_automatic_scroll(self):
+        screen = self.screen
+        rows = ['Пункт ' + str(i) for i in range(60)]
+        screen.render('Пакеты', rows)
+        top, bottom, index = screen.regions[-1]
+        point = types.SimpleNamespace(x=100, y=(top + bottom) // 2)
+        screen.click(point)
+        screen.render('Пакеты', rows, index)
+        self.assertNotEqual(screen.regions[-1][2], index)
+        self.assertTrue(screen.activate(point))
+        self.assertEqual(screen.queue.pop(), ('row', 'Пакеты', index, True))
+        screen.click(point)
+        screen.render('Пакеты', list(reversed(rows)), index)
+        self.assertFalse(screen.activate(point))
+        self.assertFalse(screen.activate(point))
 
     def test_all_resolutions_keep_selection_and_navigation_visible(self):
         for width, height in ((640, 480), (800, 600), (1024, 768), (1366, 768)):

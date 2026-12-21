@@ -11,8 +11,74 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import drivers
 import hardware
+import inventory
+import network
 import toolkit
 from jobs import Job
+
+
+class NetworkReportTests(unittest.TestCase):
+    interfaces = [{'ifname': 'eth0', 'flags': ['LOWER_UP'], 'addr_info': [
+        {'scope': 'global', 'family': 'inet', 'local': '10.0.2.15'}]}]
+
+    def report(self, interfaces, routes4, routes6):
+        requests = []
+        def execute(command, **kwargs):
+            requests.append(command)
+            if command[0] == 'ip':
+                value = interfaces if command[-1] == 'address' else routes4 if '-4' in command else routes6
+                return (1, 'not available') if value is None else (0, json.dumps(value))
+            return 0, 'ok'
+        job = Job('network', None)
+        with patch.object(job, 'command', side_effect=execute), patch('network.wired_interfaces', return_value=[]):
+            network.network_job(job)
+        return job, requests
+
+    def test_unavailable_inventory_is_not_proof_of_missing_addresses_or_routes(self):
+        for interfaces, routes in ((None, []), ({}, []), ([None], []), (self.interfaces, None),
+                                   (self.interfaces, [None])):
+            with self.subTest(interfaces=interfaces, routes=routes):
+                job, requests = self.report(interfaces, routes, [])
+                self.assertTrue(job.incomplete and job.failed)
+                self.assertIn('Не удалось проверить', job.result)
+                self.assertNotIn('curl', [args[0] for args in requests])
+
+    def test_unusable_default_does_not_trigger_outbound_tests(self):
+        for routes4 in ([], [{'dst': 'default', 'type': 'blackhole'}], [{'dst': 'default', 'flags': ['linkdown']}]):
+            with self.subTest(routes4=routes4):
+                job, requests = self.report(self.interfaces, routes4, [{'dst': 'default'}])
+                self.assertTrue(job.failed)
+                self.assertIn('Нет маршрута', job.result)
+                self.assertNotIn('ping', [args[0] for args in requests])
+
+    def test_unavailable_ipv6_inventory_preserves_working_ipv4_probes(self):
+        job, requests = self.report([None, *self.interfaces], [{'dst': 'default'}], None)
+        self.assertTrue(job.incomplete)
+        self.assertFalse(job.failed)
+        self.assertIn('DNS и HTTPS работают', job.result)
+        self.assertIn('неполные', job.result)
+        self.assertEqual([args[1] for args in requests if args[0] == 'ping'], ['-4'])
+
+    def test_tentative_or_duplicate_address_does_not_count_as_connected(self):
+        for attributes in ({'tentative': True}, {'dadfailed': True}, {'flags': ['dadfailed']},
+                           {'flags': ['tentative']}):
+            nic = {'ifname': 'eth0', 'addr_info': [{'local': '2001:db8::1', 'scope': 'global', **attributes}]}
+            with self.subTest(attributes=attributes):
+                self.assertEqual(network.addresses([nic]), [])
+
+    def test_dns_refusal_or_incomplete_mtr_data_cannot_be_a_clean_result(self):
+        valid = {'host': '127.0.0.1'}
+        for status, hops, expected in (('REFUSED', [valid], True), ('NOERROR', [], True),
+                                       ('NOERROR', [None, valid], True), ('NOERROR', [valid], False)):
+            with self.subTest(status=status, hops=hops):
+                job = Job('target', None)
+                answers = [(0, f'status: {status}, id: 1')] * 2 + [(0, 'ok')] * 2 + [
+                    (0, json.dumps({'report': {'hubs': hops}}))]
+                with patch.object(job, 'command', side_effect=answers):
+                    network.target_job('test.example')(job)
+                self.assertEqual(job.incomplete, expected)
+                if valid in hops:
+                    self.assertIn(valid['host'], str(job.sections[-1]))
 
 
 class DriverReportTests(unittest.TestCase):
@@ -54,6 +120,25 @@ class DriverReportTests(unittest.TestCase):
 
 
 class SensorReportTests(unittest.TestCase):
+    def test_absent_or_invalid_battery_does_not_emit_health_estimate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            for name, value in {'type': 'Battery', 'capacity': '140', 'cycle_count': '-1',
+                                'energy_full': 'NaN', 'energy_full_design': '32000000'}.items():
+                (path / name).write_text(value)
+            self.assertEqual(hardware.battery_lines(path), [])
+            (path / 'capacity').write_text('0')
+            self.assertIn('Заряд, процентов: 0', hardware.battery_lines(path))
+            (path / 'present').write_text('0')
+            self.assertEqual(hardware.battery_lines(path), [])
+
+    def test_unknown_mount_and_readonly_status_are_not_treated_as_safe(self):
+        rows = inventory.disk_sections({'blockdevices': [{'path': '/dev/test', 'type': 'part',
+            'fstype': 'ext4', 'ro': None, 'mountpoints': None}]})[0][1]
+        self.assertIn('Запись разрешена драйвером: неизвестно', rows)
+        self.assertIn('Смонтирован: неизвестно', rows)
+        self.assertNotIn('не смонтирована', str(rows))
+
     def report(self, code, data):
         job = Job('sensors', None)
         with patch.object(job, 'command', return_value=(code, json.dumps(data))), \

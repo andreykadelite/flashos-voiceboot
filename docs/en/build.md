@@ -2,18 +2,33 @@
 
 [Русский](../ru/build.md) · [Home](../../README.en.md)
 
+After changing the spoken help, run `python3 tools/write-help.py` or `python tools/write-help.py` on Windows. The tests compare the USB manual with the spoken topics.
+
 Build the Linux system first, then package it in the Windows EXE. Debian repository contents, compiler metadata and timestamps can change output. Component versions and hashes are recorded in `metadata`; the [source guide](sources.md) identifies download locations. Historical ZIP inventories describe local source packages, without promising byte-for-byte reproduction of their containers or availability as release assets.
 
 ## Prepare a checkout
 
 Clone this repository and check out the release tag you need. Use a dedicated Debian 13 x86-64 VM or WSL distribution for Linux builds; the scripts provision `/opt/flashos-rootfs`. Do not point them at your running system. Allow at least 20 GB of free space for packages, source archives and intermediate files.
 
-Prepare the 2026.10.27.1 checkout as follows:
+FlashOS 2026.12.21.1 and installer 1.0.12 sources are available at [`v2026.12.21.1-installer-1.0.12`](https://github.com/andreykadelite/flashos-voiceboot/tree/v2026.12.21.1-installer-1.0.12).
+
+For GUI tests install the Debian 13 dependencies in the `desktop` job in `.github/workflows/tests.yml`. Force X11 under WSLg so GTK and xdotool use the same display. Run as root inside a dedicated build environment.
+
+```sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8 GDK_BACKEND=x11
+unset WAYLAND_DISPLAY
+xvfb-run -a -s '-screen 0 1920x1080x24' python3 -m unittest discover -s tests -v
+mkdir -p dist
+xvfb-run -a -s '-screen 0 1920x1080x24' python3 tools/check-graphical.py
+```
+
+Run the following commands to check out the 21 December release.
 
 ```sh
 git clone https://github.com/andreykadelite/flashos-voiceboot.git
 cd flashos-voiceboot
-git checkout v2026.10.27.1-installer-1.0.11
+git checkout v2026.12.21.1-installer-1.0.12
 ```
 
 For another version, select its tag. From the repository root, run:
@@ -34,15 +49,15 @@ Repacking runs `depmod` and regenerates initrd for the installed FlashOS kernel,
 
 The output is `dist/usb`, `dist/boot`, `dist/ventoy.disk.img.xz` and `dist/packages.tsv`. Never place personal ISOs, backups, settings or reports in this packaging tree. `tools/package-public-docs.py` copies only public documentation. Test ISOs belong in separate VM fixtures.
 
-The [2026.10.27.1 release](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.10.27.1-installer-1.0.11) provides only `FlashOS-Setup.exe`. Project source and documentation are in the matching tag checkout. To build the installer yourself, create `dist` with the complete Linux build above, then perform the Windows EXE build below. The previous release's `system.7z` and separate `source.zip` were removed from its release page on 27 October 2026.
+The [2026.12.21.1 release](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.12.21.1-installer-1.0.12) has one uploaded asset, `FlashOS-Setup.exe`. To build it yourself, generate `dist` with the full Linux build above, then follow the Windows installer instructions below.
 
-After changing FlashOS code, run `build/repack-system.sh` in the prepared Linux environment. `tools/verify-toolkit-build.py` compares the sources with files inside squashfs and records the image SHA256. Packaging stops if the system version, image or sources differ from that report. The report is generated for the built image; reports for earlier images do not certify it.
+Use the EXE to install FlashOS. The `dist` directory contains individual build files and cannot be written as an image with Rufus or dd. [Release notes](release-2026.12.21.md).
 
 The full Linux build uses current trixie/backports indexes. To reconstruct an older Debian package, obtain its exact `.dsc`, original tarballs and Debian patches through the [source guide](sources.md), then use `dpkg-source -x` and `dpkg-buildpackage` in the matching Debian environment. `metadata/debian-sources.json` records URLs, file names and SHA256. `metadata/source-archives.json` retains historical local package inventories, including `FlashOS-2026.10.12.1-hardware-sources.zip`; a ZIP name there does not establish availability in GitHub Releases. Debian downloads are checked against signed deb-src indexes; SOF is checked against its pinned `metadata/build-inputs.json` record. Rebuilding EFI does not reproduce Debian or Ventoy signatures; modified bootloaders need your own trust setup.
 
 ## Repacking, terminal and pointer
 
-Before repacking a prepared live root for 2026.10.27.1, install GTK/VTE
+Before repacking a prepared live root for 2026.12.21.1, install GTK/VTE
 and xinput for supported mouse and touchpad controls:
 
 ```sh
@@ -85,7 +100,7 @@ New `terminal_preferences.py` and `pointer_settings.py` modules are copied autom
 
 The sole added live package in release 2026.10.27.1 is `xinput 1.6.4-1`; exact source files and hashes are listed in the [source guide](sources.md) and `metadata/debian-sources.json`. `tools/verify-runtime.py` checks xinput, while hardware certification checks libinput/Xcursor/Xfixes libraries and USB HID, multitouch, PS/2 and I2C HID modules. Inventory checks do not establish compatibility with particular mice or touchpads. These host preferences do not change the embedded application seed.
 
-The 2026.10.27.1 sources require an image of the same version with current certification. The 2026.10.22.2 image does not contain the new terminal and pointer preferences.
+Rebuild the image for 2026.12.21.1. Packaging checks the version, contents and hashes against verification results for the current build.
 
 ## Application runtime and corresponding source
 

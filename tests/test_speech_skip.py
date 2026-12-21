@@ -60,6 +60,29 @@ class SkippingTests(unittest.TestCase):
         self.screen = Screen(keys)
         return UI(self.screen, self.voice, Mock(), '/tmp', demo=True)
 
+    def test_console_hints_match_active_mode(self):
+        ui = self.ui([])
+        self.screen.graphical = False
+        self.screen.getmaxyx = lambda: (24, 80)
+        self.screen.erase = self.screen.refresh = Mock()
+        for mode, expected in [('keyboard', 'F7 Стоп речи'), ('job', 'Состояние'),
+                               ('speech', 'Пропустить речь'), ('timed', 'Откат'), ('report', 'Строки')]:
+            with self.subTest(mode=mode):
+                drawn = []
+                self.screen.addstr = lambda row, col, text, attr: drawn.append(text)
+                ui.draw('Заголовок', ['Пункт'], mode=mode)
+                self.assertIn(expected, ' '.join(drawn))
+                self.assertNotIn('Открыть', ' '.join(drawn))
+                if mode == 'keyboard':
+                    self.assertNotIn('Питание', ' '.join(drawn))
+
+    def test_typed_vertical_bar_does_not_define_cursor_position(self):
+        ui = self.ui(['│', 'x', 'y', curses.KEY_LEFT, 'z', 10])
+        self.assertEqual(ui.text_input('Строка'), '│xzy')
+        args, kwargs = self.screen.frames[-1]
+        self.assertEqual(args[1][0], '│xzy')
+        self.assertEqual(kwargs['caret'], 3)
+
     def test_enter_space_and_f7_stop_without_confirming(self):
         for key in (10, ord(' '), curses.KEY_F7):
             with self.subTest(key=key):
@@ -207,7 +230,8 @@ class SkippingTests(unittest.TestCase):
         ui = Mock(demo=False)
         ui.state_root = Path('/tmp')
         ui.speech = Voice()
-        image = types.SimpleNamespace(title='Длинное название системы', bootable=True)
+        image = types.SimpleNamespace(title='Длинное название системы', bootable=True,
+                                      relative='iso/test.iso', size=1024**3, modes=('uefi', 'bios'))
         ui.choose.return_value = image
         with patch('menu.discover', return_value=[image]), patch('menu.arm') as arm, \
                 patch('menu.return_to_usb', return_value=True), patch('menu.subprocess.run') as reboot:
@@ -342,7 +366,7 @@ class NativeTkTests(unittest.TestCase):
                 screen = GraphicalScreen(windowed=True)
                 try:
                     voice = Voice()
-                    ui = UI(screen, voice, Mock(), '/tmp', demo=True)
+                    ui = UI(screen, voice, Mock(data=dict(DEFAULTS)), '/tmp', demo=True)
                     screen.root.after(30, lambda: screen.root.event_generate('<KeyPress-' + key + '>'))
                     started = time.monotonic()
                     if expected_error:

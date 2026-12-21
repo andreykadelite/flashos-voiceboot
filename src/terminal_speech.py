@@ -47,7 +47,8 @@ class TerminalSpeech:
     """Serialize Speech.say() calls without interrupting earlier output chunks.
 
     ``speak`` is manual by default; priority speech interrupts the current
-    utterance and goes first. Manual speech clears ``stopped``, never ``paused``.
+    utterance and goes first. Manual speech normally clears ``stopped``, never
+    ``paused``. Dialog and editing feedback pass ``resume=False``.
     Paused/stopped output is discarded, so resume never reads a stale backlog.
     ``close`` stops speech but leaves the shared Speech object open.
     """
@@ -71,18 +72,23 @@ class TerminalSpeech:
     def pending_count(self):
         return len(self._queue)
 
-    def speak(self, text, *, priority=False, manual=True):
+    def speak(self, text, *, priority=False, manual=True, resume=True):
         """Queue explicit speech; return whether any text was accepted."""
         if self.closed or (not manual and (self.paused or self.stopped)):
             return False
         accepted = self._enqueue(text, automatic=not manual, priority=priority)
-        if manual and accepted:
+        if manual and resume and accepted:
             self.stopped = False
         return accepted
 
     def enqueue_output(self, text):
         """Queue new visible output, unless automatic reading is disabled."""
         return self.speak(text, manual=False)
+
+    def feedback(self, text):
+        """Only the current dialog field matters after fast focus changes."""
+        self._queue = deque(item for item in self._queue if item.automatic)
+        return self.speak(text, priority=True, resume=False)
 
     def echo(self, text, interrupt=True):
         """Echo input in order without resuming stopped or paused output."""
@@ -91,7 +97,8 @@ class TerminalSpeech:
         text = normalize_text(text)
         if not text:
             return False
-        if interrupt and self._active is not None and not self._active.input_echo:
+        if (interrupt and self._active is not None and not self._active.input_echo
+                and self.speech.completion is self._completion):
             self._interrupt()
         queued = list(self._queue)
         index = next((index for index, item in enumerate(queued) if not item.input_echo), len(queued))
@@ -100,6 +107,13 @@ class TerminalSpeech:
             queued[self.max_messages - 1] = _Utterance(OVERFLOW_NOTICE, False, notice=True)
         self._queue = deque(queued[:self.max_messages])
         return True
+
+    def discard_echo(self):
+        """Stop obsolete draft feedback, keeping queued program output."""
+        self._queue = deque(item for item in self._queue if not item.input_echo)
+        if (self._active is not None and self._active.input_echo
+                and self.speech.completion is self._completion):
+            self._interrupt()
 
     def _enqueue(self, text, *, automatic, priority):
         # Also bound temporary normalization/chunking work for a huge paste/log.
@@ -170,13 +184,19 @@ class TerminalSpeech:
             self.paused = False
             self.stopped = False
 
-    def stop(self):
-        """Stop current speech and discard all queued text until explicit action."""
+    def clear(self):
+        """Silence transient speech without changing the configured reading state."""
         if self.closed:
             return
         self._interrupt()
         self._queue.clear()
         self._overflow_announced = False
+
+    def stop(self):
+        """Stop current speech and discard all queued text until explicit action."""
+        if self.closed:
+            return
+        self.clear()
         self.stopped = True
 
     def close(self):

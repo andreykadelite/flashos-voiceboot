@@ -7,17 +7,25 @@ import stat
 import sys
 
 
-def ranges(path, limit):
+def ranges(path, limit, check=None):
     previous = 0
+    header = False
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, encoding='ascii') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError('Карта блоков не является файлом.')
-        for line in stream:
+        for index, line in enumerate(iter(lambda: stream.readline(4097), '')):
+            if check and index % 256 == 0:
+                check()
             if len(line) > 4096:
                 raise ValueError('Недопустимая строка карты.')
             parts = line.split()
-            if not parts or line.startswith('#') or len(parts) == 2:
+            if not parts or line.startswith('#'):
+                continue
+            if len(parts) == 2 and parts[1] == '?' and not header and not previous:
+                if int(parts[0], 16) != limit:
+                    raise ValueError('Размер файловой системы в карте отличается от паспорта.')
+                header = True
                 continue
             if len(parts) != 3 or parts[2] not in ('+', '?'):
                 raise ValueError('Неизвестный формат карты блоков.')

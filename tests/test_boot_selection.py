@@ -102,6 +102,28 @@ class BootSelectionRecoveryTests(unittest.TestCase):
             initialize(root)
             self.assertEqual((root / 'ventoy/flashos.env').read_bytes(), environment())
 
+    def test_request_and_cancellation_recheck_links_after_startup(self):
+        for level in ('directory', 'file'):
+            with self.subTest(level=level), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                initialize(root)
+                iso = root / 'iso/test.iso'
+                iso.parent.mkdir()
+                iso.write_bytes(b'ISO')
+                image = Image(iso, '/iso/test.iso', 'Test', 3, True)
+                original = root / 'ventoy'
+                if level == 'file':
+                    original /= 'flashos.env'
+                other = original.rename(root / 'other')
+                try:
+                    original.symlink_to(other, target_is_directory=level == 'directory')
+                except OSError:
+                    self.skipTest('Host cannot create symlinks')
+                with self.assertRaises(ValueError):
+                    arm(root, image)
+                with self.assertRaises(ValueError):
+                    cancel(root)
+
     def test_startup_clears_pending_request_without_replacing_healthy_file(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

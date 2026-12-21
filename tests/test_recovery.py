@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from jobs import Job
+from jobs import Cancelled, Job
 from recovery import image_path, read_manifest, restore_job, repair_job, MANIFEST, map_extent, image_extent, catalog_job
 from restore_verify import ranges
 from toolkit import Device
@@ -25,7 +25,8 @@ class RecoveryTests(unittest.TestCase):
     def test_malformed_manifests_are_rejected_as_validation_errors(self):
         valid = self.manifest()
         malformed = [None, [], 42, 'image', {**valid, 'fstype': []},
-                     {**valid, 'created': None}, {**valid, 'model': {}}]
+                     {**valid, 'created': None}, {**valid, 'model': {}},
+                     {**valid, 'used_sha256': int('2' * 64)}]
         with tempfile.TemporaryDirectory() as temporary:
             image = Path(temporary) / 'partition.pcl'
             for value in malformed:
@@ -98,12 +99,19 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'map'
             for text in ('0x0 0x1000 +\n', '0x0 0x1000 +\n0x800 0x1800 ?\n',
-                         '0x0 0x3000 +\n', '0x0 0x1000 +\n0x1000 0x1000 X\n'):
+                         '0x0 0x3000 +\n', '0x0 0x1000 +\n0x1000 0x1000 X\n',
+                         '0x1000 ?\n0x0 0x2000 +\n', '0x2000 ?\n0x2000 ?\n0x0 0x2000 +\n',
+                         '0x0 0x2000 +\n0x2000 ?\n', 'bad data\n0x0 0x2000 +\n',
+                         '#' * 4097 + '\n0x0 0x2000 +\n'):
                 path.write_text(text)
                 with self.assertRaises(ValueError):
                     list(ranges(path, 0x2000))
             path.write_text('# map\n0x2000 ?\n0x0 0x1000 +\n0x1000 0x1000 ?\n')
             self.assertEqual(list(ranges(path, 0x2000)), [(0, 4096)])
+            job = Job('map', None)
+            job.cancel()
+            with self.assertRaises(Cancelled):
+                list(ranges(path, 0x2000, job.check))
 
     def test_missing_map_integrity_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -117,7 +125,7 @@ class RecoveryTests(unittest.TestCase):
     def test_restore_never_writes_when_verify_fails_or_target_too_small(self):
         device = Device('/dev/vdb1', 'part', 4096, 'test', 's', '', False, '253:1', '/dev/vdb')
         for failure in (ValueError('SHA256 mismatch'), None):
-            with patch('recovery.check_device'), patch('recovery.medium_info'), patch('recovery.verify_image') as verify:
+            with patch('recovery.check_device'), patch('recovery.readonly'), patch('recovery.verify_image') as verify:
                 if failure:
                     verify.side_effect = failure
                 else:
@@ -128,7 +136,39 @@ class RecoveryTests(unittest.TestCase):
                 job.command = lambda command, **kwargs: commands.append(command) or (0, '')
                 job._run(function)
                 self.assertTrue(job.failed)
+                verify.assert_called_once()
+                self.assertIn('SHA256 mismatch' if failure else 'меньше исходного', job.result)
                 self.assertFalse(any(c[0] == 'partclone.restore' for c in commands))
+
+    def test_device_change_after_verification_prevents_restore(self):
+        device = Device('/dev/vdb1', 'part', 4096, 'test', 's', '', False, '253:1', '/dev/vdb')
+        job = Job('restore', None)
+        with patch('recovery.readonly'), patch('recovery.verify_image', return_value=(Path('/image'), self.manifest())), \
+                patch('recovery.check_device', side_effect=[device, ValueError('Устройство изменилось')]), \
+                patch.object(job, 'command') as command:
+            job._run(restore_job('backups/files-' + 'a'*12, device, '/dev/sda', Path('/usb')))
+        self.assertTrue(job.failed)
+        self.assertIn('изменилось', job.result)
+        command.assert_not_called()
+
+    def test_restore_warns_about_partial_writes_on_io_or_verification_failure(self):
+        device = Device('/dev/vdb1', 'part', 4096, 'test', 's', '', False, '253:1', '/dev/vdb')
+        for failing_step in ('partclone.restore', 'blockdev', 'mismatch', 'cancel'):
+            job = Job('restore', None)
+            def command(args, **kwargs):
+                if failing_step == 'cancel':
+                    raise Cancelled()
+                if args[0] == failing_step:
+                    raise OSError('Device unavailable')
+                return 0, ''
+            with self.subTest(failing_step=failing_step), patch('recovery.readonly'), patch('recovery.check_device'), \
+                    patch('recovery.verify_image', return_value=(Path('/image'), self.manifest())), \
+                    patch('recovery.used_digest', return_value='3' * 64), patch.object(job, 'command', side_effect=command):
+                job._run(restore_job('backups/files-' + 'a'*12, device, '/dev/sda', Path('/usb')))
+                self.assertEqual(job.cancelled, failing_step == 'cancel')
+                self.assertEqual(job.failed, failing_step != 'cancel')
+                self.assertIn('частично', job.result)
+                self.assertIn('Не загружайте', job.result)
 
     def test_restore_rejects_whole_disk(self):
         device = Device('/dev/vdb', 'disk', 4096, 'test', 's', '', False, '253:1', '/dev/vdb')

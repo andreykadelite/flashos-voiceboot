@@ -1,3 +1,36 @@
+# Tests for FlashOS 2026.12.21.1 and installer 1.0.12
+
+[Russian audit](../ru/audit-2026-12-21.md) · [Release notes](release-2026.12.21.md) · [Results and hashes](../../metadata/testing.json) · [Русский](../ru/testing.md)
+
+[21 December 2026 release](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.12.21.1-installer-1.0.12). The suites overlap, so their counts are listed separately.
+
+| Environment | Result | Scope |
+| --- | --- | --- |
+| Debian 13, WSL2, Xvfb | 968 tests, 932 passed, 36 skipped | Full suite. Skips require Windows, PowerShell or PySide6. |
+| Windows x64, Python 3.12 | 114 passed | Installer, Qt, target checks and PowerShell with test data. |
+| Debian 13 in Docker Desktop | 85 passed | Local desktop workflow, a separate four-resolution check, GTK/VTE, Tk and X11. |
+| Targeted repetitions | 58 passed | Delayed VTE frames, draft reflow, zoom and history with a wrapped Bash prompt. |
+
+Five window sizes from 640×480 to 1920×1080 were tested at 100, 125, 150 and 200 percent. Real X11 events exercised keys, clicks and scrolling. Repeat runs exposed a draft fragment being spoken and duplicate history speech. Both were fixed. Terminal tests captured strings sent for synthesis. Five RHVoice voices and Russian eSpeak NG separately generated non-silent WAV files in the prepared environment.
+
+The Debian store seed in Docker refreshed signed trixie, updates, security and backports indexes. The hello 2.10-5 package was installed, produced its expected greeting and was removed. A separate Xvfb session exercised Openbox, Orca startup, xmessage and Ctrl+Alt+Escape as UID 1000 using simulated storage mounts. Audibility of Orca in third-party apps was not assessed.
+
+A Debian ISO and temporary files were used for image detection, rsync, ddrescue and Partclone checks. Negative tests included corruption and device replacement. Image checks covered 79 commands, drivers, firmware, terminal, application runtime, boot configuration and matching all 47 Python modules to squashfs. The existing Debian 13 package baseline was reused.
+
+## Final installer verification
+
+`FlashOS-Setup.exe` is 2,104,315,088 bytes. Its SHA-256 is `cd0d7dc8837e64c43de46386a5597eceb88add09997e0dbfc5f3669712e3c0a9`. The file is unsigned.
+
+Full readback covered all 384 manifest records and 364 data objects. Boot and system files matched the build. No user ISO or app storage was included. See `final_checks` in the [verification report](../../metadata/testing.json). Offline help and prepack results in the EXE predate publication.
+
+Windows recognized the EXE and required elevation. A separate QA copy with simulated drive inventory and disk writes disabled verified startup, keyboard focus and 12 accessible controls. Qt layout tests covered four window sizes from 640×480 to 1280×900.
+
+QEMU booted the system under BIOS, UEFI and UEFI Secure Boot. Each run reached the main menu, produced audio and shut down normally. The initial Secure Boot run required Ventoy key enrollment in OVMF before speech started.
+
+The checks excluded physical USB writes, Windows 10, physical touchpads and audio hardware, and user testing with NVDA and Orca. [October results](../../metadata/testing-2026.10.27.json) refer to previous images.
+
+---
+
 # Tests on 27 October 2026 — FlashOS 2026.10.27.1 / installer 1.0.11
 
 The prepack check passed 890 Linux tests in Debian WSL2 with Xvfb in 77.319 seconds, with 32 platform skips and no failures. The suite includes real GTK/VTE and Bash/PTY, including 38 terminal GUI scenarios, verified against the `TerminalWindowTests` methods. Windows passed 110 installer tests. Launch/return behaviour also passed a separate 28-test run. The normal pipeline repeats the complete suite before packaging; image and EXE checks are recorded separately.
@@ -16,7 +49,7 @@ Docker Desktop is installed but failed during Inference manager initialization (
 
 Linux runs use `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, so WSL interop does not pass Linux temporary-file paths to Windows PowerShell. Installer-engine checks run with the native interpreter on Windows.
 
-Local logs are `build/accessibility-stop-prepack-tests.log`, `build/accessibility-repack.log` and `build/accessibility-installer-tests.log`; graphical results are in `dist/graphical-verification.json`. The built image passed checks of drivers, libraries, boot files and exact agreement between all 47 Python modules and their sources. `metadata/testing.json` records the image hash and system checks. BIOS/UEFI results and compiled-EXE startup are tied to its SHA256 in the final local `release/FlashOS-Setup.verification.json` report; build details are in `release/FlashOS-Setup.build.json`. These reports are generated for each new artifact. The 22–23 October results retained below describe an earlier image.
+Local logs are `build/accessibility-stop-prepack-tests.log`, `build/accessibility-repack.log` and `build/accessibility-installer-tests.log`; graphical results are in `dist/graphical-verification.json`. The built image passed checks of drivers, libraries, boot files and exact agreement between all 47 Python modules and their sources. `metadata/testing-2026.10.27.json` records the image hash and system checks. BIOS/UEFI results and compiled-EXE startup are tied to its SHA256 in the final local `release/FlashOS-Setup.verification.json` report; build details are in `release/FlashOS-Setup.build.json`. These reports are generated for each new artifact. The 22–23 October results retained below describe an earlier image.
 
 Image hardware certification checks HID/PS2/I2C modules and XInput/libinput/Xcursor/Xfixes; file presence does not establish device compatibility. Physical PCs, mice, touchpads and the user's USB drive were not retested during this development. The [release `v2026.10.27.1-installer-1.0.11`](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.10.27.1-installer-1.0.11) contains the EXE; project source and documentation are published in Git. [Changes](release-2026.10.27.md) · [Obtaining component source](sources.md).
 
@@ -49,7 +82,7 @@ Catalog search fell from 64.118 to 3.860 seconds with identical complete JSON
 results. Protected base-package upgrades are still rejected.
 
 [System and terminal audit (Russian)](../ru/system-audit-2026-10-22.md).
-`metadata/testing.json` and `release/FlashOS-Setup.verification.json` bind the
+`metadata/testing-2026.10.27.json` and `release/FlashOS-Setup.verification.json` bind the
 finished build to its evidence. Earlier build history follows.
 
 ---
@@ -58,7 +91,7 @@ finished build to its evidence. Earlier build history follows.
 
 The final sources passed 693 Linux tests (32 Windows/Qt/PowerShell platform skips) and 110 Windows installer tests. Clean BIOS, UEFI and Secure Boot with prepared keys reached the graphical menu, Help and return, with nonzero recorded audio. A separate guest test verified terminal restoration after an Xorg startup timeout. Physical USB drives and PCs were not retested.
 
-[Full audit, fixes and limits (Russian)](../ru/production-audit-2026-10-22.md) · [Dependency review (Russian)](../ru/dependency-audit-2026-10-22.md). metadata/testing.json binds the current image to its evidence; release/FlashOS-Setup.verification.json records the final compiled EXE. Earlier build history follows.
+[Full audit, fixes and limits (Russian)](../ru/production-audit-2026-10-22.md) · [Dependency review (Russian)](../ru/dependency-audit-2026-10-22.md). metadata/testing-2026.10.27.json binds the current image to its evidence; release/FlashOS-Setup.verification.json records the final compiled EXE. Earlier build history follows.
 
 ---
 
@@ -126,7 +159,7 @@ The visible-menu check exercised RHVoice and eSpeak selection, confirmation, sav
 
 Windows installer sources passed 91 tests and actual Qt interface checks with mocked disks. Verification of all payload objects and the final compiled EXE startup is recorded in `FlashOS-Setup.verification.json` beside the installer, bound to the EXE's SHA256. No physical USB writes or host reboot occurred; this update did not test Windows 10, physical Wi-Fi or physical audio devices.
 
-Current evidence is in `metadata/testing.json` under `speech_orca_update`; local logs and screenshots are in `build/speech-orca-20261013`. Earlier metadata is retained in full under `historical_previous_release`; the archived checks below apply to the older images named there.
+Current evidence is in `metadata/testing-2026.10.27.json` under `speech_orca_update`; local logs and screenshots are in `build/speech-orca-20261013`. Earlier metadata is retained in full under `historical_previous_release`; the archived checks below apply to the older images named there.
 
 ## Publication checks
 
@@ -161,7 +194,7 @@ Linux mac80211_hwsim and a separate hostapd access point exercised hidden WPA2, 
 
 Repeated forced power-offs damaged FAT only in the disposable virtual USB copy. fsck repaired it; profiles survived, the vault authenticated with AES-GCM, and subsequent writes and graceful reboot passed. Atomic file replacement does not guarantee whole-FAT integrity after power loss. No physical USB devices were written; physical Wi-Fi and boot on real hardware were not tested for this update.
 
-This update is recorded under `historical_previous_release.network_configuration_update` in `metadata/testing.json`; local logs, independent reviews, FAT32 checks and screenshots are in `build/network-config-20261013`. Earlier verification remains below as an archive and applies to the specific images named there.
+This update is recorded under `historical_previous_release.network_configuration_update` in `metadata/testing-2026.10.27.json`; local logs, independent reviews, FAT32 checks and screenshots are in `build/network-config-20261013`. Earlier verification remains below as an archive and applies to the specific images named there.
 
 ## Archive: store connection verification before saved network profiles — 13 October 2026
 
@@ -174,7 +207,7 @@ The local FlashOS 2026.10.13.1 Linux image was repacked without compiling the EX
 - Tests distinguish signature, storage and repository errors, suppress network recovery after cancellation, and require a new installation plan and confirmation after a download failure. Package writes that already started require recovery rather than automatic replay.
 - Certificates compare all 34 Python files against squashfs and verify 75 runtime commands, the hardware set and 454 baseline application packages. The test observer was not added to the distributable squashfs. System file checksums were verified.
 
-The real network scenario uses virtual Ethernet. A physical Wi-Fi access point was not used in this run; Wi-Fi and DHCP menu routes have unit coverage. Physical USB devices were not rewritten. This update's details are recorded under `historical_previous_release.network_store_update` in `metadata/testing.json`; local logs and screenshots are in `build/network-store-20261013`.
+The real network scenario uses virtual Ethernet. A physical Wi-Fi access point was not used in this run; Wi-Fi and DHCP menu routes have unit coverage. Physical USB devices were not rewritten. This update's details are recorded under `historical_previous_release.network_store_update` in `metadata/testing-2026.10.27.json`; local logs and screenshots are in `build/network-store-20261013`.
 
 ## FlashOS 2026.10.13.1 verification before the store connection update
 
@@ -191,7 +224,7 @@ After compilation, the installer undergoes separate Windows image and actual GUI
 
 Kingston logs were read: formatting its 8-GiB internal image timed out. That physical failure was not reproduced in Docker. The physical USB was neither formatted nor modified. Windows 10 was not booted; Windows checks ran on Windows 11. Third-party accessibility depends on each application.
 
-`metadata/testing.json` separates current verification from historical evidence. Reinstallation with the EXE deletes the selected USB partitions: first back up required ISOs, documents, settings and completed application storage.
+`metadata/testing-2026.10.27.json` separates current verification from historical evidence. Reinstallation with the EXE deletes the selected USB partitions: first back up required ISOs, documents, settings and completed application storage.
 
 ## Historical verification of version 2026.10.12.2
 
@@ -229,7 +262,7 @@ The Linux suite passed 192 tests with 20 Windows/Qt skips. Windows passed 54 ins
 
 The shipped kernel resolves the Lenovo 21MS's Intel AX211 8086:7e40 to iwlwifi and Intel I219-V 8086:550b to e1000e. AX211 uses the iwlwifi-ma-b0-gf-a0 API 89 firmware and PNVM, both present. These drivers existed before; the kernel/firmware were refreshed and exact matching is now checked. The initrd carries early Intel and AMD microcode regardless of the builder CPU.
 
-Image composition/hashes are recorded in metadata/testing.json; source certification compares application files to squashfs. FlashOS-Setup.verification.json beside the final EXE records its SHA256 and later compiled-installer/guest checks. Historical results below belong to their respective releases.
+Image composition/hashes are recorded in metadata/testing-2026.10.27.json; source certification compares application files to squashfs. FlashOS-Setup.verification.json beside the final EXE records its SHA256 and later compiled-installer/guest checks. Historical results below belong to their respective releases.
 
 QEMU received no physical host disks. The new EXE was not written to a physical USB drive and the notebook was not rebooted into the new system. Physical Wi-Fi, audio and GPUs remain untested.
 

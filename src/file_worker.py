@@ -45,8 +45,10 @@ def listing(root, relative, offset=0):
 
 
 def compatible_name(name):
-    return not (name[-1:] in ('.', ' ') or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or
-        re.fullmatch(r'(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?', name, re.I))
+    # Win32 also recognizes superscript 1, 2 and 3 as device numbers.
+    stem = name.split('.', 1)[0].rstrip(' ')
+    return not (name[-1:] in ('.', ' ') or re.search(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]', name) or
+        re.fullmatch(r'(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])', stem, re.I))
 
 
 def plan(root, relative, windows=False, fat32=False):

@@ -70,6 +70,8 @@ class TerminalWindow(Gtk.Window):
         self.input_blocked = False
         self.last_input = 0.0
         self.last_cursor_row = None
+        self.last_columns = None
+        self.reflow_editor = None
         self.review_row = None
         self.review_lines = None
         self.echo_mode = self.options['input_echo']
@@ -83,8 +85,12 @@ class TerminalWindow(Gtk.Window):
         self.prompt_row = None
         self.submitted_row = None
         self.submitted_draft = ''
+        self.submitted_label = None
+        self.pending_editor = None
         self.echo_word = ''
         self.typing_pending = False
+        self.pending_characters = 0
+        self.pending_edit = False
         self.dialog = None
         self.set_default_size(1100, 760)
         self.set_size_request(640, 480)
@@ -128,14 +134,15 @@ label { color: #172c45; }
         toolbar.set_margin_end(12)
         self.buttons = []
         self.read_button = self.button(toolbar, 'Читать экран', self.read_screen, 'Ctrl Shift R')
-        self.auto_button = self.button(toolbar, 'Авточтение: вкл', self.toggle_auto, 'Ctrl Shift A')
+        self.auto_button = self.button(toolbar, 'Авточтение: выкл' if self.reader.paused else 'Авточтение: вкл',
+                                       self.toggle_auto, 'Ctrl Shift A')
         self.button(toolbar, 'Стоп речи', self.stop_speech, 'Ctrl Shift Пробел')
-        self.button(toolbar, 'Справка', self.show_help, 'Ctrl Shift F1')
-        self.button(toolbar, 'Закрыть', self.request_close, 'Ctrl Shift Q')
         layout.pack_start(toolbar, False, False, 0)
         settings_bar = Gtk.Box(spacing=6)
         settings_bar.set_margin_start(12)
         settings_bar.set_margin_end(12)
+        self.button(settings_bar, 'Справка', self.show_help, 'Ctrl Shift F1')
+        self.button(settings_bar, 'Закрыть', self.request_close, 'Ctrl Shift Q')
         self.button(settings_bar, 'Настройки терминала', self.show_preferences, 'Ctrl Shift P')
         layout.pack_start(settings_bar, False, False, 0)
         body = Gtk.Box(spacing=0)
@@ -165,6 +172,7 @@ label { color: #172c45; }
         layout.pack_start(body, True, True, 0)
         self.status = Gtk.Label(xalign=0)
         self.status.set_line_wrap(True)
+        self.status.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.status.get_style_context().add_class('status')
         layout.pack_end(self.status, False, False, 0)
         self.update_status()
@@ -207,7 +215,7 @@ label { color: #172c45; }
         else:
             self.pid = pid
             self.alive = True
-            if self.options['welcome']:
+            if self.options['welcome'] and self.dialog is None:
                 self.speak('Терминал Bash. Права root. Озвучка ввода и вывода настраивается. '
                            'Ctrl Shift P — настройки; Ctrl Shift F1 — справка; '
                            'Ctrl Shift Пробел — стоп речи.', priority=True)
@@ -253,12 +261,66 @@ label { color: #172c45; }
         command = self.session.command()
         ready = self.session.state()
         serial = self.session.prompt_serial()
+        if command is not None and self.submitted_label:
+            self.pending_editor = self.submitted_label + command
         if command is not None and not self.reader.paused:
             # Consume command metadata even when its VTE frame is still pending.
             self.reader.stopped = False
-            if command and self.options['speak_commands']:
+            if command and self.options['speak_commands'] and self.dialog is None:
+                self.reader.discard_echo()
                 self.speak('Команда: ' + speech_text(command, self.options['punctuation']), priority=True)
             self.update_status()
+        prompt_label = self.session.prompt_text()
+        new_prompt = serial is not None and serial != self.prompt_serial
+        prompt_span = self.find_prompt(lines, start, prompt_label)
+        prompt_text = None
+        columns = self.terminal.get_column_count()
+        reflowed = self.last_columns is not None and self.last_columns != columns
+        self.last_columns = columns
+        if not ready or new_prompt or command is not None or self.input_blocked:
+            self.reflow_editor = None
+        elif reflowed:
+            # VTE first rewraps the old rows. Readline then handles SIGWINCH
+            # and redraws PS1 and the draft, sometimes several frames later.
+            # Track the logical length and prompt coordinates, not a timer.
+            expected = self.editor_length()
+            if self.reflow_editor is not None:
+                expected = max(expected, self.reflow_editor[0])
+            self.reflow_editor = (expected, prompt_span)
+        if self.reflow_editor is not None:
+            expected, previous_span = self.reflow_editor
+            moved = (prompt_span != previous_span or
+                     self.last_cursor_row is not None and row < self.last_cursor_row)
+            if reflowed or moved or self.editor_length() < expected:
+                self.reflow_editor = (expected, prompt_span)
+                self.reset_reflow(lines, start, row, prompt_span)
+                return True
+        # Only a freshly published Bash prompt can introduce a prompt row.
+        # A program printing "FlashOS example # result" remains ordinary output.
+        if ready and new_prompt:
+            stale_editor = False
+            if prompt_span:
+                candidate, last, column = prompt_span
+                tail = ''.join(lines[candidate - start:])[column:]
+                # Readline briefly erases the editor while running bind -x.
+                # The last visible PS1 can then belong to an *earlier* command.
+                # Do not consume the new serial or clear wrapped input masks
+                # until VTE renders the new prompt. A real clear may move both
+                # the prompt and the cursor above the submitted row.
+                stale_editor = (self.submitted_row is not None and
+                                (last < self.submitted_row <= row or
+                                 candidate == self.submitted_row and
+                                 (tail.startswith(self.submitted_draft) or
+                                  tail != prompt_label and self.submitted_draft.startswith(tail))))
+                # Background output may split an editor before Readline redraws
+                # the accepted command on another row, ahead of the actual PS1.
+                if self.pending_editor and self.pending_editor != prompt_label and tail.startswith(self.pending_editor):
+                    stale_editor = True
+            if not prompt_span or stale_editor:
+                # Bash publishes ready/serial before VTE draws the new PS1.
+                # Keep the output baseline intact until that fresh prompt is
+                # visible; an old submitted editor is not the new generation.
+                return True
         # Diff against a speech-only screen. Prompt/input rows must be removed
         # BEFORE the diff: a suffix such as " # " or the latest typed letters
         # no longer contains the prompt prefix and cannot be filtered afterward.
@@ -268,28 +330,33 @@ label { color: #172c45; }
                 # post-key poll. Refresh that draft rather than calling it clear.
                 self.typing_pending = True
             else:
-                self.prompt_rows.clear()
-                self.input_rows.clear()
-                self.input_text.clear()
-                self.input_prefix.clear()
-                self.prompt_row = None
-        prompt_label = self.session.prompt_text()
-        new_prompt = serial is not None and serial != self.prompt_serial
-        prompt_span = self.find_prompt(lines, start, prompt_label)
-        prompt_text = None
-        # Only a freshly published Bash prompt can introduce a prompt row.
-        # A program printing "FlashOS example # result" remains ordinary output.
-        if ready and new_prompt:
-            stale_editor = False
-            if prompt_span:
-                candidate, _, column = prompt_span
-                tail = ''.join(lines[candidate - start:])[column:]
-                stale_editor = candidate == self.submitted_row and tail.startswith(self.submitted_draft)
-            if not prompt_span or stale_editor:
-                # Bash publishes ready/serial before VTE draws the new PS1.
-                # Keep the output baseline intact until that fresh prompt is
-                # visible; an old submitted editor is not the new generation.
-                return True
+                # Readline may erase only the latest editor during bind -x.
+                # Unchanged commands above it must not become fresh output.
+                for absolute, old in list(self.input_text.items()):
+                    if start <= absolute <= row and lines[absolute - start] == old:
+                        continue
+                    self.prompt_rows.discard(absolute)
+                    self.input_rows.discard(absolute)
+                    self.input_text.pop(absolute, None)
+                    self.input_prefix.pop(absolute, None)
+                if self.prompt_row not in self.prompt_rows:
+                    self.prompt_row = None
+        if self.pending_editor:
+            # A paste followed immediately by Enter may reach Readline before
+            # VTE displays even the first character. Match the accepted editor
+            # across its physical wraps, even when command speech is disabled.
+            first = max(start, self.submitted_row)
+            editor = self.find_prompt(lines[first - start:], first, self.pending_editor)
+            if editor:
+                first, last, column = editor
+                self.submitted_row = first
+                self.submitted_draft = self.pending_editor
+                self.input_rows.update(range(first, last + 1))
+                for absolute in range(first, last + 1):
+                    self.input_text[absolute] = lines[absolute - start]
+                    self.input_prefix[absolute] = lines[absolute - start][:column] if absolute == first else ''
+            if editor or (ready and new_prompt):
+                self.pending_editor = None
         if ready and prompt_span and new_prompt:
             candidate, last, column = prompt_span
             self.prompt_serial = serial
@@ -316,9 +383,25 @@ label { color: #172c45; }
             # Wrapped readline drafts are input even on physical rows lacking
             # the visible prefix. No raw keyboard text is read from child apps.
             latest = max((value for value in self.prompt_rows if start <= value <= row), default=row)
-            if time.monotonic() - self.last_input < .3:
+            if self.pending_characters or self.pending_edit or time.monotonic() - self.last_input < .3:
                 self.input_rows.update(range(latest, row + 1))
-            self.typing_pending = False
+            # GTK can deliver all the key events before VTE renders even the
+            # first byte. Do not consume the input mask on an unchanged frame
+            # or a partially rendered paste. Keep a count, never the keystrokes.
+            if self.pending_characters:
+                before = sum(len(self.input_text.get(i, '')) for i in range(latest, row + 1))
+                after = sum(map(len, lines[latest - start:]))
+                self.pending_characters = max(0, self.pending_characters - max(0, after - before))
+                if time.monotonic() - self.last_input >= 1:
+                    self.pending_characters = 0  # Readline can transform input.
+            if self.pending_edit:
+                # History and completion can replace a line without adding a
+                # printable key. A poll of the old frame is not that edit.
+                changed = row != self.last_cursor_row or any(
+                    lines[i - start] != self.input_text.get(i, '') for i in range(latest, row + 1))
+                if changed or time.monotonic() - self.last_input >= .3:
+                    self.pending_edit = False
+            self.typing_pending = bool(self.pending_characters or self.pending_edit)
         for offset, line in enumerate(lines):
             absolute = start + offset
             if capturing_input and absolute in self.prompt_rows | self.input_rows:
@@ -337,12 +420,36 @@ label { color: #172c45; }
         if changes:
             self.reader.enqueue_output(speech_text('\n'.join(changes), self.options['punctuation']))
         if announce_prompt:
-            if self.options['prompt_mode'] != 'off':
+            if self.options['prompt_mode'] != 'off' and not self.reader.stopped and self.dialog is None:
                 self.speak(speech_text(prompt_text, self.options['punctuation']))
             self.prompt_read = True
         self.was_ready = ready
         self.last_cursor_row = row
         return True
+
+    def editor_length(self):
+        if self.prompt_row is None:
+            return 0
+        return sum(len(text) for i, text in self.input_text.items() if i >= self.prompt_row) - len(
+            self.input_prefix.get(self.prompt_row, ''))
+
+    def reset_reflow(self, lines, start, row, prompt_span):
+        """Rebuild the editor mask silently for each layout of the same PS1."""
+        self.prompt_rows.clear()
+        self.input_rows.clear()
+        self.input_text.clear()
+        self.input_prefix.clear()
+        self.prompt_row = None
+        if prompt_span:
+            candidate, last, column = prompt_span
+            self.prompt_row = candidate
+            self.prompt_rows.update(range(candidate, last + 1))
+            self.input_rows.update(range(candidate, row + 1))
+            self.input_prefix[candidate] = lines[candidate - start][:column]
+            for absolute in self.input_rows:
+                self.input_text[absolute] = lines[absolute - start]
+        self.diff.reset(self.speech_snapshot(lines, start), start_row=start)
+        self.last_cursor_row = row
 
     def baseline(self):
         _, row = self.terminal.get_cursor_position()
@@ -385,15 +492,20 @@ label { color: #172c45; }
         _, row = self.terminal.get_cursor_position()
         start = max(0, row - 199)
         lines = self.screen_lines(start, row)
-        span = self.find_prompt(lines, start, self.session.prompt_text())
+        label = self.session.prompt_text()
+        span = self.find_prompt(lines, start, label)
+        self.pending_editor = None
+        self.submitted_label = label if span else None
         if span:
             candidate, _, column = span
             self.submitted_row = candidate
             self.submitted_draft = ''.join(lines[candidate - start:])[column:]
 
-    def speak(self, text, *, priority=False):
+    def speak(self, text, *, priority=False, resume=True):
+        if self.dialog is not None and priority:
+            return self.reader.feedback(text)
         was_stopped = self.reader.stopped
-        accepted = self.reader.speak(text, priority=priority)
+        accepted = self.reader.speak(text, priority=priority, resume=resume and self.dialog is None)
         if was_stopped and not self.reader.stopped and self.status_detail is None:
             self.update_status()
         return accepted
@@ -423,13 +535,14 @@ label { color: #172c45; }
 
     def read_screen(self):
         text = self.terminal.get_text_format(Vte.Format.TEXT)
-        self.speak('Экран. ' + ((text or '').strip() or 'Пусто.'), priority=True)
+        self.speak('Экран. ' + (speech_text((text or '').strip(), self.options['punctuation']) or 'Пусто.'),
+                   priority=True)
 
     def read_line(self, row=None):
         if row is None:
             _, row = self.terminal.get_cursor_position()
         text = self.text_range(row, row).strip()
-        self.speak(text or 'Пустая строка.', priority=True)
+        self.speak(speech_text(text, self.options['punctuation']) or 'Пустая строка.', priority=True)
         return False
 
     def review(self, direction=None, edge=None):
@@ -449,9 +562,10 @@ label { color: #172c45; }
             self.review_row = len(self.review_lines) - 1
         last = len(self.review_lines) - 1
         self.review_row = 0 if edge == 'first' else last if edge == 'last' else max(0, min(last, self.review_row + direction))
-        text = self.review_lines[self.review_row].strip() or 'Пустая строка.'
-        self.update_status(f'История: строка {self.review_row + 1} из {last + 1}. {text[:180]}')
-        self.speak(text, priority=True)
+        text = self.review_lines[self.review_row].strip()
+        preview = text[:180] or 'Пустая строка.'
+        self.update_status(f'История: строка {self.review_row + 1} из {last + 1}. {preview}')
+        self.speak(speech_text(text, self.options['punctuation']) or 'Пустая строка.', priority=True)
 
     def zoom(self, step):
         self.font_size = max(9, min(28, self.font_size + step))
@@ -461,11 +575,11 @@ label { color: #172c45; }
         self.speak(f'Шрифт {self.font_size}.', priority=True)
 
     def save_preference(self, changes):
+        # Shortcuts already changed the window, even if the USB is read-only.
+        self.options.update(changes)
         try:
             self.preferences.save(changes)
-            self.options.update(changes)
         except DurabilityError as error:
-            self.options.update(self.preferences.data)
             self.speak(str(error), priority=True)
         except OSError as error:
             self.speak('Настройка действует в этой сессии. Не удалось подтвердить сохранение на флешке. '
@@ -473,6 +587,7 @@ label { color: #172c45; }
 
     def apply_options(self):
         self.echo_mode = self.options['input_echo']
+        self.echo_word = ''
         self.font_size = self.options['font_size']
         self.terminal.set_scrollback_lines(self.options['scrollback'])
         self.terminal.set_scroll_on_output(self.options['scroll_on_output'])
@@ -510,19 +625,13 @@ label { color: #172c45; }
                 control.append_text(value_label)
             control.set_active(next(i for i, (value, _) in enumerate(choices) if value == self.options[key]))
             control.get_accessible().set_name(label)
-            control.connect('focus-in-event', lambda widget, _, title=label:
-                            self.speak(title + '. ' + (widget.get_active_text() or ''), priority=True) and False)
-            control.connect('changed', lambda widget, title=label:
-                            self.speak(title + '. ' + (widget.get_active_text() or ''), priority=True))
+            control.connect('changed', self.announce_control)
             controls[key] = control
             grid.attach(control, 1, index, 1, 1)
         for index, (key, label) in enumerate(BOOL_LABELS.items(), start=len(OPTIONS)):
             control = Gtk.CheckButton(label=label)
             control.set_active(self.options[key])
-            control.connect('focus-in-event', lambda widget, _:
-                            self.speak(widget.get_label() + ('. Включено' if widget.get_active() else '. Выключено'), priority=True) and False)
-            control.connect('toggled', lambda widget:
-                            self.speak(widget.get_label() + ('. Включено' if widget.get_active() else '. Выключено'), priority=True))
+            control.connect('toggled', self.announce_control)
             controls[key] = control
             grid.attach(control, 0, index, 2, 1)
         scroll.add(grid)
@@ -563,13 +672,18 @@ label { color: #172c45; }
             self.baseline()
             self.auto_button.set_label('Авточтение: выкл' if self.reader.paused else 'Авточтение: вкл')
             self.update_status()
-            self.speak(durability_warning or 'Настройки терминала сохранены на флешке.', priority=True)
+            saved = ('Настройки терминала сохранены на флешке.' if self.preferences.path is not None
+                     else 'Настройки терминала применены в этой сессии.')
+            self.speak(durability_warning or saved, priority=True)
         dialog.connect('response', response)
         dialog.connect('key-press-event', self.dialog_key)
         dialog.show_all()
+        dialog.connect('set-focus', self.dialog_focus)
         dialog.get_window().focus(Gdk.CURRENT_TIME)
-        self.speak('Настройки терминала. Tab выбирает параметр. Стрелки меняют значение, пробел переключает флажок. '
-                   'Сохранить применяет изменения и записывает их на флешку. Escape отменяет.', priority=True)
+        first = controls['input_echo']
+        self.speak('Настройки терминала. Озвучка ввода. ' + first.get_active_text() +
+                   '. Tab выбирает параметр. Стрелки меняют значение, пробел переключает флажок. '
+                   'Сохранить применяет изменения. Escape отменяет.', priority=True)
         return False
 
     def show_help(self):
@@ -597,6 +711,7 @@ label { color: #172c45; }
         dialog.connect('response', lambda *_: self.close_dialog())
         dialog.connect('key-press-event', self.dialog_key)
         dialog.show_all()
+        dialog.connect('set-focus', self.dialog_focus)
         dialog.get_window().focus(Gdk.CURRENT_TIME)
 
     def dialog_key(self, widget, event):
@@ -604,26 +719,34 @@ label { color: #172c45; }
             self.close_dialog()
             return True
         if event.state & Gdk.ModifierType.CONTROL_MASK and event.state & Gdk.ModifierType.SHIFT_MASK:
-            if event.keyval == Gdk.KEY_space:
+            if event.keyval in (Gdk.KEY_space, Gdk.KEY_F7):
                 self.stop_speech()
                 return True
-        if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Left, Gdk.KEY_Right,
-                            Gdk.KEY_Up, Gdk.KEY_Down):
-            GLib.idle_add(self.announce_dialog_focus)
+            if event.keyval == Gdk.KEY_F6:
+                self.speech.next_output()
+                return True
         return False
 
-    def announce_dialog_focus(self):
-        if self.dialog is not None:
-            focus = self.dialog.get_focus()
-            if isinstance(focus, Gtk.Button):
-                self.speak(focus.get_label().replace('_', ''), priority=True)
-        return False
+    def dialog_focus(self, dialog, focus):
+        if dialog is self.dialog and focus is not None:
+            # GTK3 usually focuses the internal ToggleButton of ComboBoxText.
+            self.announce_control(focus.get_ancestor(Gtk.ComboBoxText) or focus)
+
+    def announce_control(self, control):
+        if isinstance(control, Gtk.ComboBoxText):
+            name = control.get_accessible().get_name()
+            self.speak(name + '. ' + (control.get_active_text() or ''), priority=True)
+        elif isinstance(control, Gtk.CheckButton):
+            self.speak(control.get_label() + ('. Включено' if control.get_active() else '. Выключено'),
+                       priority=True)
+        elif isinstance(control, Gtk.Button) and control.get_label():
+            self.speak(control.get_label().replace('_', ''), priority=True)
 
     def close_dialog(self):
         dialog, self.dialog = self.dialog, None
         if dialog:
             dialog.destroy()
-        self.reader.stop()
+        self.reader.clear()
         self.terminal.grab_focus()
         if not self.closed:
             self.get_window().focus(Gdk.CURRENT_TIME)
@@ -648,12 +771,13 @@ label { color: #172c45; }
         dialog.connect('response', response)
         dialog.connect('key-press-event', self.dialog_key)
         dialog.show_all()
+        dialog.connect('set-focus', self.dialog_focus)
         dialog.get_window().focus(Gdk.CURRENT_TIME)
 
     def paste(self, primary=False):
         selection = Gdk.SELECTION_PRIMARY if primary else Gdk.SELECTION_CLIPBOARD
         def received(_, text, __):
-            if self.closed or text is None:
+            if self.closed or self.dialog is not None or not self.alive or text is None:
                 return
             try:
                 value = paste_text(text)
@@ -662,10 +786,16 @@ label { color: #172c45; }
                 return
             def insert():
                 if not self.closed and self.alive:
+                    self.reflow_editor = None
                     self.last_input = time.monotonic()
                     self.typing_pending = True
+                    self.pending_edit = False
+                    if self.session.state() and not self.input_blocked:
+                        self.pending_characters += sum(char.isprintable() for char in value)
                     self.echo_word = ''
-                    self.review_lines = None
+                    if self.review_lines is not None:
+                        self.review_lines = None
+                        self.update_status()
                     self.terminal.paste_text(value)
                     self.terminal.grab_focus()
             if '\n' in value:
@@ -677,7 +807,8 @@ label { color: #172c45; }
 
     def mouse(self, widget, event):
         if event.button == 2:
-            if self.options['middle_paste']:
+            # GDK sends additional double/triple-click events after each press.
+            if self.options['middle_paste'] and event.type == Gdk.EventType.BUTTON_PRESS:
                 self.paste(primary=True)
             return True
         return False
@@ -686,15 +817,23 @@ label { color: #172c45; }
         GObject.signal_stop_emission_by_name(terminal, 'paste-clipboard')
         self.paste()
 
-    def echo_key(self, key):
+    def echo_key(self, key, requested_at):
         if self.closed or self.input_blocked or not self.session.state() or self.echo_mode == 'off':
             return False
+        if self.last_input != requested_at:
+            return False
+        if self.pending_edit and time.monotonic() - requested_at < .3:
+            # Wait for the same frame the automatic reader will mask. At the
+            # history boundary Readline may leave the line unchanged.
+            return True
         column, row = self.terminal.get_cursor_position()
         lines = self.text_range(max(0, row - 80), row).splitlines()
         text = (lines[-1] if lines else '').rstrip()
         if key in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End, Gdk.KEY_Tab) and (
                 self.options['completion_echo'] if key == Gdk.KEY_Tab else self.options['history_echo']):
-            self.speak(self.command_line(text) or 'Пустая команда.', priority=True)
+            self.reader.discard_echo()
+            self.speak(speech_text(self.command_line(text), self.options['punctuation']) or 'Пустая команда.',
+                       priority=True, resume=False)
         elif key in (Gdk.KEY_Left, Gdk.KEY_Right) and self.options['cursor_echo']:
             value, _ = self.terminal.get_text_range_format(Vte.Format.TEXT, row, column, row, column + 1)
             self.reader.echo(character_name((value or ' ')[:1], self.options['capital_letters']), self.options['interrupt_on_type'])
@@ -723,6 +862,7 @@ label { color: #172c45; }
                 modes = ['characters', 'words', 'both', 'off']
                 self.echo_mode = modes[(modes.index(self.echo_mode) + 1) % len(modes)]
                 self.echo_word = ''
+                self.reader.discard_echo()
                 label = {'words': 'слова', 'characters': 'символы', 'both': 'символы и слова', 'off': 'выключена'}[self.echo_mode]
                 self.speak('Озвучка ввода: ' + label, priority=True)
                 self.save_preference({'input_echo': self.echo_mode})
@@ -742,16 +882,29 @@ label { color: #172c45; }
             self.speak('Ввод команд.', priority=True)
             return True
         if widget is self.terminal and event.keyval not in MODIFIERS and self.session.state() and not self.input_blocked:
-            self.review_lines = None
+            self.reflow_editor = None
+            if self.review_lines is not None:
+                self.review_lines = None
+                self.update_status()
             self.last_input = time.monotonic()
             self.typing_pending = True
+            self.pending_edit = not ctrl and key in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Tab)
+            codepoint = Gdk.keyval_to_unicode(event.keyval)
+            value = chr(codepoint) if codepoint else event.string
+            if not ctrl and not event.state & Gdk.ModifierType.MOD1_MASK and value and value.isprintable():
+                self.pending_characters += len(value)
+            else:
+                self.pending_characters = 0
             _, input_row = self.terminal.get_cursor_position()
             self.input_rows.add(input_row)
             if (key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
                     or ctrl and key in (Gdk.KEY_j, Gdk.KEY_m, Gdk.KEY_c)):
                 self.remember_submission()
+            if ctrl and key == Gdk.KEY_c:
+                self.reader.discard_echo()
             if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) or (ctrl and key in (Gdk.KEY_j, Gdk.KEY_m)):
-                if self.echo_mode in ('words', 'both') and not self.options['speak_commands'] and self.echo_word:
+                if (self.echo_mode in ('words', 'both') and self.echo_word
+                        and (self.reader.paused or not self.options['speak_commands'])):
                     self.reader.echo(self.echo_word, self.options['interrupt_on_type'])
                 self.baseline()
                 self.input_blocked = True
@@ -759,7 +912,7 @@ label { color: #172c45; }
                 self.echo_word = ''
             if not ctrl and key in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right,
                                     Gdk.KEY_Home, Gdk.KEY_End, Gdk.KEY_Tab):
-                GLib.timeout_add(35, self.echo_key, key)
+                GLib.timeout_add(35, self.echo_key, key, self.last_input)
                 self.echo_word = ''
             if ctrl:
                 self.echo_word = ''
@@ -777,8 +930,6 @@ label { color: #172c45; }
                         self.reader.echo('Удалено ' + character_name(value[:1], self.options['capital_letters']),
                                          self.options['interrupt_on_type'])
                 else:
-                    codepoint = Gdk.keyval_to_unicode(event.keyval)
-                    value = chr(codepoint) if codepoint else event.string
                     if value and value.isprintable():
                         if value.isspace():
                             if self.echo_mode in ('words', 'both') and self.echo_word:
@@ -818,9 +969,11 @@ label { color: #172c45; }
             dialog, self.dialog = self.dialog, None
             dialog.destroy()
         self.reader.close()
-        self.session.close()
-        if Gtk.main_level():
-            Gtk.main_quit()
+        try:
+            self.session.close()
+        finally:
+            if Gtk.main_level():
+                Gtk.main_quit()
 
 
 def main():

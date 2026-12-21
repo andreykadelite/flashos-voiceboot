@@ -1,6 +1,6 @@
 """Accessible APT store and the portable applications menu."""
 import curses
-from pathlib import Path
+import subprocess
 
 from store_client import StoreClient, WARNING
 from store_storage import StoreEnvironment
@@ -9,6 +9,8 @@ from network import network_menu
 
 
 TABS = ('Доступные', 'Установленные', 'Обновления')
+REPAIR_LABEL = 'Установка прервана. Проверить и завершить изменения пакетов'
+OPERATIONS = {'install': 'Установка', 'upgrade': 'Обновление', 'remove': 'Удаление'}
 SOURCE_LABELS = {
     'all': 'Все разделы Debian 13',
     'stable': 'Debian 13 и обновления безопасности',
@@ -44,6 +46,7 @@ class ApplicationStore:
 
     def task(self, title, action, request=None, review=False, **options):
         self.replan_requested = False
+        self.task_cancelled = False
         while True:
             if action in ('refresh', 'apply', 'repair'):
                 from network_proxy import ensure_credentials
@@ -53,10 +56,12 @@ class ApplicationStore:
                 review=review, save=action in ('apply', 'repair'))
             cancellation = getattr(result, 'cancel_event', None)
             if result.cancelled or result.incomplete or (cancellation is not None and cancellation.is_set()):
+                self.task_cancelled = True
                 return None
             if not result.failed:
                 data = getattr(result, 'payload', None)
-                return None if data and data.get('cancelled') else data
+                self.task_cancelled = bool(data and data.get('cancelled'))
+                return None if self.task_cancelled else data
             error = getattr(result, 'store_connection_error', None)
             if error is None:
                 return None
@@ -116,6 +121,7 @@ class ApplicationStore:
             choice = self.ui.choose('Постоянное хранилище приложений',
                 [('Отмена', None),
                  ('Создать хранилище 2 ГиБ на этой флешке', 2),
+                 ('Создать хранилище 3 ГиБ — максимум для FAT32', 3),
                  ('Создать хранилище 4 ГиБ', 4),
                  ('Создать хранилище 8 ГиБ', 8)],
                 'Программы и настройки останутся на флешке. Место выделяется полностью; '
@@ -147,6 +153,8 @@ class ApplicationStore:
             if not self.ui.demo and self.environment.image.is_file():
                 installed = self.task('Чтение установленных приложений', 'installed')
                 if installed is not None:
+                    if installed.get('repair_required'):
+                        items.insert(0, (REPAIR_LABEL, 'repair'))
                     items += [(entry.get('package', entry.get('name', '')), ('package', entry))
                               for entry in rows(installed)]
             selection = self.ui.choose('Приложения', items, prompt=True)
@@ -168,6 +176,12 @@ class ApplicationStore:
                 self.installed()
             elif selection == 'space':
                 self.storage()
+            elif selection == 'repair':
+                self.repair()
+
+    def repair(self):
+        if self.ui.confirm('Проверить и завершить ранее прерванные изменения пакетов?'):
+            self.task('Восстановление пакетов', 'repair', review=True)
 
     def storage(self):
         while True:
@@ -204,8 +218,7 @@ class ApplicationStore:
                 if self.ui.confirm('Удалить только скачанные пакеты из кэша APT? Установленные приложения и личные файлы сохраняются.'):
                     self.task('Очистка загрузок магазина', 'clean', review=True)
             elif selection == 'repair':
-                if self.ui.confirm('Проверить и завершить ранее прерванные изменения пакетов?'):
-                    self.task('Восстановление пакетов', 'repair', review=True)
+                self.repair()
             elif selection == 'repair-image':
                 if self.ui.confirm('Восстановить журнал и безопасно исправимые ошибки ext4-хранилища? Файл приложений сохраняется.'):
                     self.launcher.close()
@@ -234,12 +247,17 @@ class ApplicationStore:
                 options = {'source': self.source}
             data = self.task('Чтение магазина', action, **options)
             if data is None:
+                if getattr(self, 'task_cancelled', False):
+                    return
                 choice = self.ui.choose('Магазин недоступен',
                     [('Обновить список пакетов через интернет', 'refresh'),
                      ('Проверка и восстановление пакетов', 'repair')])
                 if choice is None:
                     return
-                self.task('Обновление каталога' if choice == 'refresh' else 'Восстановление пакетов', choice, review=True)
+                if choice == 'repair':
+                    self.repair()
+                else:
+                    self.task('Обновление каталога', 'refresh', review=True)
                 continue
             if self.tab == 0 and data.get('needs_refresh') and not self.refresh_prompted:
                 self.refresh_prompted = True
@@ -247,10 +265,16 @@ class ApplicationStore:
                     self.task('Первое обновление каталога Debian', 'refresh', review=True)
                     continue
             entries = rows(data)
+            if self.tab == 0 and not entries and self.offset and self.offset >= data.get('total', 0):
+                # The last page may disappear after refreshing the catalog.
+                self.offset = max(0, (data.get('total', 0) - 1) // 50 * 50)
+                continue
             items = [('Поиск: ' + (self.query or 'все пакеты') + ' — F2', ('search', None)),
                      ('Источник: ' + SOURCE_LABELS[self.source] + ' — F4', ('source', None)),
                      ('Обновить каталог через интернет — F5', ('refresh', None)),
                      ('Подключиться к сети — Инструменты', ('network', None))]
+            if data.get('repair_required'):
+                items.insert(0, (REPAIR_LABEL, ('repair', None)))
             if self.tab == 2 and entries:
                 items.append(('Обновить все приложения и их зависимости', ('upgrade-all', None)))
             for entry in entries:
@@ -272,8 +296,7 @@ class ApplicationStore:
                     items.append((f'Следующие 50 пакетов. Всего {total}', ('next', None)))
             items.append(('Предупреждение о доступности приложений', ('help', None)))
             title = 'Магазин Debian — ' + TABS[self.tab]
-            self.ui.speech.say(title)
-            choice = self.ui.choose(title, items, tabs=TABS, tab_index=self.tab,
+            choice = self.ui.choose(title, items, tabs=TABS, tab_index=self.tab, prompt=True,
                 shortcuts={curses.KEY_F2: ('search', None), curses.KEY_F4: ('source', None),
                            curses.KEY_F5: ('refresh', None)},
                 help_text='Стрелки влево и вправо и Tab выбирают вкладки Доступные, Установленные, Обновления. '
@@ -284,7 +307,6 @@ class ApplicationStore:
             command, value = choice
             if command == '__tab__':
                 self.tab, self.offset = value, 0
-                self.ui.speech.say('Вкладка ' + TABS[self.tab])
             elif command == 'search':
                 value = self.ui.text_input('Поиск по названию и описанию пакетов', limit=150)
                 if value is not None:
@@ -295,6 +317,8 @@ class ApplicationStore:
                 self.task('Обновление подписанных каталогов Debian', 'refresh', review=True)
             elif command == 'network':
                 network_menu(self.ui)
+            elif command == 'repair':
+                self.repair()
             elif command in ('previous', 'next'):
                 self.offset = max(0, self.offset + (-50 if command == 'previous' else 50))
             elif command == 'help':
@@ -311,12 +335,15 @@ class ApplicationStore:
                 return
             entries = rows(data)
             selected = self.ui.choose('Установленные приложения',
+                ([(REPAIR_LABEL, 'repair')] if data.get('repair_required') else []) +
                 [(entry.get('name', entry.get('package', '')), entry) for entry in entries] +
                 [('Открыть магазин приложений', 'store')], prompt=True)
             if selected is None:
                 return
             if selected == 'store':
                 self.store()
+            elif selected == 'repair':
+                self.repair()
             else:
                 self.package(selected)
 
@@ -330,7 +357,10 @@ class ApplicationStore:
                             if item.get('package', item.get('name')) == name), None)
             installed_version = (managed or entry).get('installed_version')
             items = []
-            if managed is not None:
+            if data.get('repair_required'):
+                items.append((REPAIR_LABEL, 'repair'))
+                state = 'До завершения восстановления запуск и изменение приложений недоступны.'
+            elif managed is not None:
                 items += [('Запустить', 'launch'), ('Проверить обновления', 'upgrade'),
                           ('Удалить установленное приложение', 'remove')]
                 state = 'Установлено через магазин. Версия: ' + str(installed_version)
@@ -346,7 +376,9 @@ class ApplicationStore:
                 prompt=True)
             if selected is None:
                 return
-            if selected == 'details':
+            if selected == 'repair':
+                self.repair()
+            elif selected == 'details':
                 self.ui.view(name, [entry.get('description', entry.get('summary', 'Описание не предоставлено.')),
                     'Доступная версия: ' + str(entry.get('version') or installed_version or 'не указана'),
                     'Установленная версия: ' + str(installed_version or 'не установлено'), state,
@@ -360,10 +392,25 @@ class ApplicationStore:
                     self.ui.message(name, 'Пакет не предоставляет запускаемое приложение. '
                         'Библиотеки и данные используются другими приложениями автоматически.')
                     continue
-                chosen = self.ui.choose('Запустить ' + name,
-                    [(row.get('name', name), row) for row in choices], prompt=True)
+                help_text = ('Enter — открыть с диктором Orca. Alt+F4 — закрыть окно. '
+                             'Перед выходом сохраните документы. Ctrl+Alt+Escape — завершить сеанс и вернуться в FlashOS.')
+                launchers = []
+                for row in choices:
+                    label = row.get('name', name)
+                    if row.get('terminal'):
+                        if not label.endswith(' — терминал'):
+                            label += ' — терминал'
+                    else:
+                        label += ' — графическое окно'
+                    launchers.append((label, row, help_text))
+                chosen = self.ui.choose('Запустить ' + name, launchers, help_text, prompt=True)
                 if chosen:
-                    self.launcher.launch(chosen)
+                    try:
+                        self.launcher.launch(chosen)
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        if self.launcher.unit:
+                            raise
+                        self.ui.message('Ошибка приложения ' + name, str(error))
             else:
                 if self.transaction(selected, [name]) and selected == 'remove':
                     return
@@ -384,21 +431,25 @@ class ApplicationStore:
         if not changes:
             self.ui.message('Пакеты', 'Изменения не требуются.')
             return False
-        lines = ['Действие: ' + operation,
+        removals = [row['package'] for row in changes if row.get('action') == 'remove']
+        lines = ['Действие: ' + OPERATIONS[operation],
+                 'Источник: ' + SOURCE_LABELS[self.source],
                  'Загрузка: ' + amount(plan.get('download_bytes')),
                  'Необходимое свободное место с запасом: ' + amount(plan.get('required_bytes')),
                  'Изменений пакетов: ' + str(len(changes)),
                  'Зависимости устанавливаются вместе с приложением после подтверждения.']
-        lines += [f"{row['package']}: {row.get('action', '')}; {row.get('from_version') or 'не установлен'} → {row.get('to_version') or 'удаление'}"
+        lines += [f"{row['package']}: {OPERATIONS[row['action']]}. {row.get('from_version') or 'не установлен'} → {row.get('to_version') or 'удаление'}"
                   for row in changes]
-        if operation == 'remove':
+        if removals:
             lines.append('Зависимые приложения, указанные в плане, также будут удалены. '
                          'Личные настройки сохраняются. Ненужные зависимости не удаляются без отдельного плана.')
         title = ('Удалить' if operation == 'remove' else 'Установить обновления для' if operation == 'upgrade' else 'Установить') + ' ' + ', '.join(packages[:3])
         if operation == 'upgrade' and not packages:
             title = 'Обновить все приложения и зависимости'
-        self.ui.focus[title] = 0
+        if removals:
+            title += '. К удалению: ' + str(len(removals)) + '. ' + ', '.join(removals[:3])
         while True:
+            self.ui.focus[title] = 0
             confirmation = self.ui.choose(title,
                 [('Отмена', False), ('Прочитать полный план и зависимости', 'plan'),
                  ('Подтвердить ' + str(len(changes)) + ' изменений. Место: ' + amount(plan.get('required_bytes')), True)],

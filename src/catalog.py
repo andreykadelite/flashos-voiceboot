@@ -1,8 +1,10 @@
 """Bounded, read-only ISO discovery. File names never become shell commands."""
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 import os
 import re
+import stat
 import struct
 import unicodedata
 
@@ -20,12 +22,18 @@ class Image:
     bootable: bool
     reason: str = ''
     modes: tuple = ()
+    identity: tuple = ()
+
+
+def image_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def inspect_iso(path):
     """Check ISO descriptors and El Torito, without mounting arbitrary media."""
     label, modes = '', set()
     with path.open('rb') as stream:
+        size = os.fstat(stream.fileno()).st_size
         for index in range(16, 80):
             stream.seek(index * 2048)
             block = stream.read(2048)
@@ -45,7 +53,12 @@ def inspect_iso(path):
                     valid = sum(struct.unpack('<16H', catalog[:32])) & 0xffff == 0
                     if valid:
                         def add(platform, entry):
-                            if entry[0] == 0x88 and platform in (0, 0xef):
+                            if entry[0] != 0x88 or platform not in (0, 0xef):
+                                return
+                            # El Torito uses a 2048-byte LBA and a 512-byte load count.
+                            # EFI counts 0 and 1 designate the remainder of the medium.
+                            count, lba = struct.unpack_from('<HI', entry, 6)
+                            if lba and lba * 2048 + max(count, 1) * 512 <= size:
                                 modes.add('bios' if platform == 0 else 'uefi')
                         add(catalog[1], catalog[32:64])
                         cursor = 64
@@ -78,10 +91,15 @@ def discover(root, firmware=None):
                 continue
             try:
                 path.resolve().relative_to(directory.resolve())
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                identity = image_identity(info)
                 label, bootable, modes = inspect_iso(path)
-                size = path.stat().st_size
+                if image_identity(path.lstat()) != identity:
+                    raise ValueError('Образ изменился. Обновите список клавишей F5.')
                 relative = '/' + path.relative_to(root).as_posix()
-                title = spoken_text(re.sub(r'[_-]+', ' ', path.stem))
+                title = spoken_text(re.sub(r'[_-]+', ' ', path.stem)) or spoken_text(path.name) or 'Образ ISO'
                 if label and label.casefold() not in title.casefold():
                     title += ' — ' + label
                 reason = '' if bootable else 'Загрузочный каталог не найден или повреждён'
@@ -91,8 +109,13 @@ def discover(root, firmware=None):
                         or len(path.name.encode('utf-8')) > 255
                         or len((relative.rsplit('/', 1)[0] + '/').encode('utf-8')) > 399):
                     bootable, reason = False, 'Слишком длинное или недопустимое имя файла'
-                results.append(Image(path, relative, title, size, bootable, reason, modes))
+                results.append(Image(path, relative, title, info.st_size, bootable, reason, modes, identity))
             except (OSError, ValueError) as error:
                 results.append(Image(path, '', spoken_text(path.stem), 0, False,
                                      'Не удалось прочитать образ: ' + spoken_text(str(error))))
-    return sorted(results, key=lambda item: item.relative.casefold())
+    # Stems such as "rescue-1" and "rescue_1" sound identical, as do
+    # duplicate names from different subfolders. Announce the actual path.
+    counts = Counter(item.title.casefold() for item in results)
+    results.sort(key=lambda item: item.relative.casefold())
+    return [replace(item, title=item.title + '. Путь ' + spoken_text(item.relative))
+            if item.relative and counts[item.title.casefold()] > 1 else item for item in results]

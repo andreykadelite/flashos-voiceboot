@@ -6,23 +6,23 @@ A talking multiboot USB system and a standalone Windows installer, in one reposi
 
 Copy your `.iso` files into the USB drive's `iso` folder. At each boot, FlashOS scans the folder, reads the available choices aloud and prepares the selected image for Ventoy. Adding or deleting an ISO requires no configuration changes.
 
-**[Download the published Windows EXE](https://github.com/andreykadelite/flashos-voiceboot/releases/latest/download/FlashOS-Setup.exe)** · [Published release files](https://github.com/andreykadelite/flashos-voiceboot/releases/latest) · [User guide](docs/en/guide.md) · [What’s new](docs/en/release-2026.10.27.md)
+**[Download FlashOS-Setup.exe for Windows](https://github.com/andreykadelite/flashos-voiceboot/releases/download/v2026.12.21.1-installer-1.0.12/FlashOS-Setup.exe)** · [GitHub release](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.12.21.1-installer-1.0.12) · [User guide](docs/en/guide.md) · [What’s new](docs/en/release-2026.12.21.md)
 
-Current release: FlashOS **2026.10.27.1**, installer **1.0.11**. The [release](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.10.27.1-installer-1.0.11) provides `FlashOS-Setup.exe`; [source code and documentation](https://github.com/andreykadelite/flashos-voiceboot/tree/v2026.10.27.1-installer-1.0.11) are available in the repository at tag `v2026.10.27.1-installer-1.0.11`.
+**FlashOS 2026.12.21.1 · Installer 1.0.12 · 21 December 2026**
 
-The Tools menu includes a [spoken system terminal](docs/en/guide.md#spoken-system-terminal): typed characters are spoken, the shell prompt is read once by default, and subsequent automatic speech reads new output. Separate input, output and reading preferences persist on USB. Full Bash provides history, Tab completion, screen and line review. The terminal runs graphically as root in the live system; it needs no application-store setup or internet connection.
+Back up your files to another drive first. **Installation erases all partitions and files on the selected USB drive.** [Checks and limitations](docs/en/testing.md).
 
-Utilities adds [cursor, mouse and touchpad controls](docs/en/guide.md#cursor-mouse-and-touchpad): pointer visibility, size and outlined colour, speed, buttons, scrolling and supported touchpad features. Values persist on USB. Menu clicks, wheel navigation and action buttons complement full keyboard operation.
-
-The store recovers interrupted operations, checks dependency files and available space before unpacking, and updates dependencies from their selected sources. Search covers package names and full descriptions. Diagnostics distinguish unavailable logs from logs without errors, account for service failures and reject invalid sensor readings. SHA256 checks use the entry for the selected ISO.
-
-Wi-Fi discovery retries adapter detection, loads a missed driver when appropriate and retains connection details. A failed quick connection restores the previous network. Previous fixes for browsing large folders, text previews, passing ISO selections and GPT handling remain included.
-
-Ethernet and Wi-Fi settings include DHCP/static IPv4 and IPv6, DNS, routes and proxies, saved profiles matched to the PC and adapter, an encrypted password vault with a shared master password, and connection confirmation with rollback. A store connection failure offers networking tools and an explicit download retry. [Network settings and limits](docs/en/guide.md#ethernet-wi-fi-and-saved-profiles).
+If a menu item is too long to fit, press **F9** to read its full title and description. **F11** cycles through menu text sizes from 100 to 200% and **F12** toggles high contrast. Press Escape to cancel while an app is starting. To end the external session and return to FlashOS, save your work and press Ctrl+Alt+Escape.
 
 The application interface and spoken help are currently in Russian. English documentation explains the controls and limitations; an English UI is not included in this release.
 
-**Приложения** (Applications) opens the store and installed programs. Package downloads need internet; applications and settings remain on the USB drive. Orca reads external windows through AT-SPI when the application supports accessibility. Its default mode follows FlashOS speech: Elena RHVoice, four other RHVoice voices and eSpeak NG fallback. **Утилиты** (Utilities) offers independent Orca voice and speech settings alongside text size, contrast, animations and cursor size. Ctrl+Alt+Escape closes the external session and returns to FlashOS. [Store instructions](docs/en/guide.md#applications-and-debian-store) · [Application and Orca settings](docs/en/guide.md#utilities-and-application-settings).
+## Quick links
+
+- [Keyboard](docs/en/guide.md#keyboard). Use arrows to navigate, Space to repeat the selected item, F3 to hear details and F7 to interrupt speech.
+- [Spoken system terminal](docs/en/guide.md#spoken-system-terminal). Open the terminal in Tools. Ctrl+Shift+P opens reading preferences. Bash runs as root and works offline without the store.
+- [Cursor, mouse and touchpad](docs/en/guide.md#cursor-mouse-and-touchpad). Utilities lets you set pointer size, color, speed, buttons and scrolling.
+- [Applications and Debian store](docs/en/guide.md#applications-and-debian-store). Package downloads require internet access. Programs and settings persist on the USB drive. Orca reads external windows that expose their controls through AT-SPI. [Voice and display preferences](docs/en/guide.md#utilities-and-application-settings).
+- [Networking](docs/en/guide.md#ethernet-wi-fi-and-saved-profiles). Connect to Ethernet or Wi-Fi, set up DNS and proxies, and save profiles on the USB drive.
 
 ## Two parts, one project
 
@@ -36,6 +36,8 @@ The installer uses native Qt 6 widgets and Windows accessibility interfaces. It 
 <details>
 <summary>Screenshots: talking menu, terminal and Windows installer</summary>
 
+![FlashOS with large text and high contrast](docs/images/contrast.png)
+
 ![FlashOS main menu: Start a system, Tools, Diagnostics, Applications, Utilities, Power, Voice settings and Help, with a highlighted keyboard selection.](docs/images/flashos.png)
 
 ![Bash terminal with screen reading, automatic speech, stop, help and close controls.](docs/images/terminal.png)
@@ -46,7 +48,7 @@ The installer uses native Qt 6 widgets and Windows accessibility interfaces. It 
 
 ## Get started
 
-1. Download `FlashOS-Setup.exe` from the [latest release](https://github.com/andreykadelite/flashos-voiceboot/releases/latest).
+1. Download [FlashOS-Setup.exe version 1.0.12](https://github.com/andreykadelite/flashos-voiceboot/releases/download/v2026.12.21.1-installer-1.0.12/FlashOS-Setup.exe) and check its hash.
 2. Connect a USB drive of at least 4 GB; 16 GB or more leaves room for installation images. Save its existing files elsewhere.
 3. Run the EXE and allow the Windows administrator prompt before the menu opens. Select the drive by model, capacity and serial number, then choose **Установить** (Install).
 4. Confirm the selected drive. **Installation deletes all its partitions and files.** Wait for the write and verification to finish.
@@ -60,7 +62,7 @@ FlashOS restarts to hand the choice to Ventoy. On a BIOS machine you may need to
 The main menu contains Start a system, Tools, Diagnostics, Applications, Utilities, Power, Voice settings and Help. Navigation reads the selected item without repeating the section name. Space repeats the item; F3 reads its context. F7 stops current FlashOS speech. Enter or Space also skips a long introductory announcement without confirming an action in the next menu. ISO and application launch no longer wait for their name to finish speaking.
 
 - Hardware inventory: CPU, RAM modules, disks, partitions, graphics, network and connected drivers.
-- Disk health: detailed SMART and NVMe information, supported self-tests and read checks.
+- Detailed SMART and NVMe reports, self-test logs and sampled disk reads.
 - Diagnostics: available RAM with memtester, CPU, filesystems, network, sensors, audio and keyboard.
 - Recovery: Partclone partition images with verification and restore; ddrescue disk-to-file copying; PhotoRec file recovery; supported filesystem repairs.
 - Files and networking: file browsing/copying, Wi-Fi connection and report export.
@@ -77,7 +79,9 @@ The USB system targets x86-64 PCs with legacy BIOS or 64-bit UEFI. The installer
 
 Linux drivers and firmware cover many devices, but coverage depends on the hardware. F6 cycles audio outputs. The memory test covers available user-space RAM, not all installed memory. FlashOS speech does not make another OS installer accessible.
 
-The EXE is currently unsigned. Download it from the project release page.
+Installer 1.0.12 is unsigned. Download it from the [release page](https://github.com/andreykadelite/flashos-voiceboot/releases/tag/v2026.12.21.1-installer-1.0.12). In PowerShell, run `Get-FileHash .\FlashOS-Setup.exe -Algorithm SHA256` and compare the result with this file’s SHA-256 hash.
+
+`cd0d7dc8837e64c43de46386a5597eceb88add09997e0dbfc5f3669712e3c0a9`
 
 ## Documentation and source
 

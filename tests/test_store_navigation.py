@@ -52,6 +52,46 @@ class NavigationTests(unittest.TestCase):
         store.store()
         store.task.assert_called_once_with('Чтение магазина', 'installed')
 
+    def test_tabs_announce_title_and_selection_in_one_utterance(self):
+        store = self.store([('__tab__', 2), None])
+        store.store()
+        self.assertTrue(all(call.kwargs['prompt'] for call in store.ui.choose.call_args_list))
+        store.ui.speech.say.assert_not_called()
+
+    def test_refresh_past_last_page_returns_to_valid_results(self):
+        store = self.store([None])
+        store.offset = 100
+        store.task.side_effect = [{'entries': [], 'total': 80}, {'entries': [{'package': 'editor'}], 'total': 80}]
+        store.store()
+        self.assertEqual([call.kwargs['offset'] for call in store.task.call_args_list], [100, 50])
+        self.assertIn(('package', {'package': 'editor'}), self.actions(store))
+
+    def test_interrupted_transaction_replaces_unsafe_actions_with_confirmed_repair(self):
+        store = self.store(['repair', None])
+        entry = {'package': 'editor', 'installed_version': '1'}
+        store.task.return_value = {'entries': [entry], 'repair_required': True}
+        store.ui.confirm.return_value = False
+        store.package(entry)
+        self.assertEqual(self.actions(store), ['repair', 'details'])
+        self.assertEqual([call.args[1] for call in store.task.call_args_list], ['installed', 'installed'])
+        store.ui.confirm.assert_called_once()
+        store.launcher.launch.assert_not_called()
+
+    def test_failed_launch_stays_on_card_and_distinguishes_terminal_from_gui(self):
+        entry = {'package': 'editor', 'installed_version': '1'}
+        choices = [{'name': 'Editor', 'terminal': False}, {'name': 'Editor', 'terminal': True}]
+        store = self.store(['launch', choices[0], None])
+        store.task.side_effect = [{'entries': [entry]}, {'entries': choices}, {'entries': [entry]}]
+        store.launcher.unit = None
+        store.launcher.launch.side_effect = RuntimeError('Orca')
+        store.package(entry)
+        rows = store.ui.choose.call_args_list[1].args[1]
+        self.assertIn('графическое окно', rows[0][0])
+        self.assertIn('терминал', rows[1][0])
+        self.assertIn('Ctrl+Alt+Escape', rows[0][2])
+        self.assertEqual(self.actions(store, 0), self.actions(store, 2))
+        store.ui.message.assert_called_once_with('Ошибка приложения editor', 'Orca')
+
     def test_connection_entry_returns_to_same_catalog_without_automatic_refresh(self):
         from unittest.mock import patch
         store = self.store([('network', None), None])

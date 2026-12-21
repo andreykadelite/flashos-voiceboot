@@ -18,6 +18,22 @@ ENTRY = {'name': 'Текстовый редактор', 'argv': ['/usr/bin/edito
 
 
 class EntryTests(unittest.TestCase):
+    def test_return_cancels_handoff_before_orca_or_application_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / 'menu-hold').touch()
+            (runtime / 'return').touch()
+            self.assertFalse(store_session.wait_menu_release(runtime, threading.Event()))
+            self.assertTrue((runtime / 'session-ready').exists())
+
+    def test_wait_release_is_bounded_even_if_host_disappears(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / 'menu-hold').touch()
+            with mock.patch('store_session.time.monotonic', side_effect=[0, 21]), \
+                    self.assertRaisesRegex(RuntimeError, 'не передало управление'):
+                store_session.wait_menu_release(runtime, threading.Event())
+
     def test_invalid_commands_never_enter_launcher(self):
         broken = [None, {}, {**ENTRY, 'terminal': 1}, {**ENTRY, 'argv': 'sh -c command'},
                   {**ENTRY, 'argv': ['relative']}, {**ENTRY, 'argv': ['/usr/../bin/tool']},
@@ -442,6 +458,7 @@ class LauncherTests(unittest.TestCase):
                 self.assertIn('--expand-environment=no', argv)
                 self.assertEqual(command.call_args.args[0], ['xhost', '+SI:localuser:flashos-app'])
                 self.assertEqual(json.loads((launcher.runtime / 'config.json').read_text(encoding='utf-8')), ENTRY)
+                self.assertTrue((launcher.runtime / 'menu-hold').exists())
 
     def test_startup_failure_leaves_screen_visible_and_runs_cleanup(self):
         launcher = self.launcher()
@@ -459,6 +476,8 @@ class LauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             launcher = self.launcher()
             launcher.runtime = Path(directory)
+            (launcher.runtime / 'session-ready').touch()
+            (launcher.runtime / 'menu-hold').touch()
             (launcher.runtime / 'result.json').write_text(json.dumps({'returncode': 3, 'error': 'missing font'}))
             with mock.patch.object(launcher, 'running', side_effect=[False, True, False]), \
                  mock.patch.object(launcher, '_prepare', return_value=['systemd-run']), \
@@ -468,6 +487,81 @@ class LauncherTests(unittest.TestCase):
             close.assert_called_once()
             launcher.ui.screen.suspend.assert_called_once()
             launcher.ui.screen.resume.assert_called_once()
+
+    def test_loading_keeps_menu_visible_then_stops_its_speech_before_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.launcher()
+            runtime = launcher.runtime = Path(directory)
+            hold = runtime / 'menu-hold'
+            hold.touch()
+            (runtime / 'result.json').write_text('{"returncode":0}')
+            def ready():
+                launcher.ui.screen.suspend.assert_not_called()
+                (runtime / 'session-ready').touch()
+                return -1
+            def suspend():
+                self.assertTrue(hold.is_file())
+                launcher.ui.speech.stop.assert_called_once()
+            launcher.ui.screen.getch.side_effect = ready
+            launcher.ui.screen.suspend.side_effect = suspend
+            with mock.patch.object(launcher, 'running', side_effect=[False, True, False]), \
+                    mock.patch.object(launcher, '_prepare', return_value=['systemd-run']), \
+                    mock.patch.object(launcher, '_command'), mock.patch.object(launcher, 'close'):
+                launcher.launch(ENTRY)
+            self.assertFalse(hold.exists())
+            launcher.ui.screen.resume.assert_called_once()
+            self.assertIn('Escape', launcher.ui.draw.call_args.kwargs['detail'])
+            self.assertEqual('launch', launcher.ui.draw.call_args.kwargs['mode'])
+
+    def test_escape_and_pointer_cancel_loading_before_app_can_start(self):
+        for key in (27, ('row', 'Запуск — ' + ENTRY['name'], 0, True)):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                launcher = self.launcher()
+                runtime = launcher.runtime = Path(directory)
+                (runtime / 'menu-hold').touch()
+                launcher.ui.screen.getch.return_value = key
+                with mock.patch.object(launcher, 'running', side_effect=[False, True]), \
+                        mock.patch.object(launcher, '_prepare', return_value=['systemd-run']), \
+                        mock.patch.object(launcher, '_command'), mock.patch.object(launcher, 'close') as close:
+                    launcher.launch(ENTRY)
+                close.assert_called_once()
+                self.assertTrue((runtime / 'menu-hold').exists())
+                launcher.ui.screen.suspend.assert_not_called()
+                launcher.ui.screen.resume.assert_not_called()
+
+    def test_worker_failure_during_loading_never_hides_the_menu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.launcher()
+            launcher.runtime = Path(directory)
+            (launcher.runtime / 'result.json').write_text('{"returncode":1,"error":"Openbox"}')
+            with mock.patch.object(launcher, 'running', side_effect=[False, False]), \
+                    mock.patch.object(launcher, '_prepare', return_value=['systemd-run']), \
+                    mock.patch.object(launcher, '_command'), mock.patch.object(launcher, 'close'), \
+                    self.assertRaisesRegex(RuntimeError, 'Openbox'):
+                launcher.launch(ENTRY)
+            launcher.ui.screen.suspend.assert_not_called()
+
+    def test_malformed_session_result_does_not_report_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.launcher()
+            launcher.runtime = Path(directory)
+            for record in ('[]', '{}', '{"returncode":false}', '{"returncode":0.0}', ' ' * 5000):
+                with self.subTest(record=record[:50]), self.assertRaisesRegex(RuntimeError, 'без подтверждения'):
+                    (launcher.runtime / 'result.json').write_text(record)
+                    launcher._check_result()
+
+    @unittest.skipUnless(os.name == 'posix', 'Linux runtime descriptors')
+    def test_session_records_refuse_links_and_named_pipes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.launcher()
+            runtime = launcher.runtime = Path(directory)
+            (runtime / 'record').write_text('{"returncode":0}')
+            (runtime / 'result.json').symlink_to(runtime / 'record')
+            with self.assertRaisesRegex(RuntimeError, 'без подтверждения'):
+                launcher._check_result()
+            os.mkfifo(runtime / 'warning.json')
+            launcher._announce_warning()
+            launcher.ui.speech.say.assert_not_called()
 
     def test_reader_warning_is_spoken_once_without_closing_application(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -490,6 +584,37 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(command.call_args.args[0],
                          ['systemctl', 'kill', '--kill-whom=all', '--signal=KILL', 'flashos-app-test.service'])
         self.assertIsNone(launcher.unit)
+
+    def test_unknown_unit_status_revokes_display_but_keeps_session_state(self):
+        launcher = self.launcher()
+        launcher.unit = 'flashos-app-test.service'
+        launcher.authorized, launcher.display = True, ':3'
+        launcher.runtime = Path('/run/flashos-app-user/test')
+        with mock.patch.object(launcher, 'running', side_effect=RuntimeError('status failed')), \
+             mock.patch.object(launcher, '_command') as command, mock.patch('store_launch.shutil.rmtree') as remove:
+            with self.assertRaisesRegex(RuntimeError, 'status failed'):
+                launcher.close()
+        self.assertEqual(command.call_args.args[0], ['xhost', '-SI:localuser:flashos-app'])
+        self.assertEqual(command.call_args.kwargs['env']['DISPLAY'], ':3')
+        self.assertFalse(launcher.authorized)
+        self.assertIsNotNone(launcher.unit)
+        remove.assert_not_called()
+
+    def test_failed_revocation_is_retried_before_new_session(self):
+        launcher = self.launcher()
+        launcher.authorized, launcher.display = True, ':3'
+        with mock.patch.object(launcher, '_command', side_effect=RuntimeError('xhost failed')) as command, \
+             mock.patch.object(launcher, '_prepare') as prepare:
+            with self.assertRaisesRegex(RuntimeError, 'xhost failed'):
+                launcher.close()
+            self.assertTrue(launcher.authorized)
+            with self.assertRaisesRegex(RuntimeError, 'xhost failed'):
+                launcher.launch(ENTRY)
+            self.assertEqual(command.call_count, 2)
+            prepare.assert_not_called()
+        with mock.patch.object(launcher, '_command'):
+            launcher.close()
+        self.assertFalse(launcher.authorized)
 
     def test_stuck_unit_retains_runtime_and_blocks_unmount(self):
         launcher = self.launcher()

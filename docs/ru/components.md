@@ -2,7 +2,7 @@
 
 [English](../en/components.md) · [Главная](../../README.md)
 
-FlashOS 2026.10.27.1; установщик 1.0.11. Результаты сборки и проверки указаны в [отчёте](testing.md). Точные версии всех Linux-пакетов находятся в [packages.tsv](../../metadata/packages.tsv), соответствие исходным пакетам — в [debian-packages.json](../../metadata/debian-packages.json).
+FlashOS 2026.12.21.1, установщик 1.0.12. Результаты сборки и проверки указаны в [отчёте](testing.md). Точные версии всех Linux-пакетов находятся в [packages.tsv](../../metadata/packages.tsv), соответствие исходным пакетам — в [debian-packages.json](../../metadata/debian-packages.json).
 
 | Компонент | Версия | Назначение |
 | --- | --- | --- |

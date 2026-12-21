@@ -41,9 +41,9 @@ def battery_lines(battery):
     def read(name):
         try:
             return (battery / name).read_text().strip()
-        except OSError:
+        except (OSError, UnicodeError):
             return None
-    if read('type') != 'Battery':
+    if read('type') != 'Battery' or read('present') == '0':
         return []
     rows = ['Аккумулятор ' + battery.name]
     states = {'Charging': 'заряжается', 'Discharging': 'разряжается', 'Full': 'полностью заряжен',
@@ -51,19 +51,22 @@ def battery_lines(battery):
     for field, title in [('manufacturer', 'Производитель'), ('model_name', 'Модель'), ('capacity', 'Заряд, процентов'),
                          ('status', 'Состояние'), ('cycle_count', 'Циклы')]:
         value = read(field)
-        if value is not None:
+        if value:
+            if field in ('capacity', 'cycle_count') and (not value.isdecimal() or
+                    (field == 'capacity' and (len(value) > 3 or int(value) > 100))):
+                continue
             rows.append(title + ': ' + states.get(value, value))
     for prefix, unit in [('energy', 'ватт часов'), ('charge', 'ампер часов')]:
         try:
-            full, design = float(read(prefix + '_full')), float(read(prefix + '_full_design'))
-            if design > 0:
+            full, design = int(read(prefix + '_full')), int(read(prefix + '_full_design'))
+            if full > 0 and design > 0:
                 rows += [f'Полная ёмкость: {full / 10**6:.2f} {unit}',
                          f'Паспортная ёмкость: {design / 10**6:.2f} {unit}',
                          f'Отношение полной ёмкости к паспортной: {100 * full / design:.1f} процентов']
                 break
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
-    return rows
+    return rows if len(rows) > 1 else []
 
 
 def temperature_job(job):

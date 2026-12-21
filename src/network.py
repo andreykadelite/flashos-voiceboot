@@ -75,9 +75,20 @@ def request(job, command, timeout=15, output_limit=262144):
 
 
 def addresses(data):
-    return [(nic['ifname'], addr['local'], addr.get('family')) for nic in data if nic.get('ifname') != 'lo'
-            for addr in nic.get('addr_info', []) if addr.get('scope') == 'global'
-            and not ipaddress.ip_address(addr['local']).is_link_local]
+    assigned = []
+    for nic in data:
+        if nic['ifname'] == 'lo':
+            continue
+        for addr in nic.get('addr_info', []):
+            if addr.get('scope') != 'global':
+                continue
+            flags = addr.get('flags', [])
+            if any(addr.get(flag) or flag in flags for flag in ('tentative', 'dadfailed')):
+                continue
+            value = ipaddress.ip_address(addr['local'])
+            if not (value.is_link_local or value.is_unspecified or value.is_loopback or value.is_multicast):
+                assigned.append((nic['ifname'], str(value), addr.get('family')))
+    return assigned
 
 
 def wired_interfaces():
@@ -112,14 +123,14 @@ def target_job(target):
         commands = [('Ответ на ping', ['ping', '-n', '-c', '3', '-W', '2', '--', target], 12),
                     ('Маршрут к узлу', ['traceroute', '-n', '-m', '12', '-q', '1', '-w', '1', '--', target], 20)]
         if not literal:
-            commands = [('Адреса IPv4 в DNS', ['dig', '+time=3', '+tries=1', target, 'A'], 8),
-                        ('Адреса IPv6 в DNS', ['dig', '+time=3', '+tries=1', target, 'AAAA'], 8)] + commands
+            commands = [('Адреса IPv4 в DNS', ['dig', '+time=3', '+tries=1', '-q', target, 'A'], 8),
+                        ('Адреса IPv6 в DNS', ['dig', '+time=3', '+tries=1', '-q', target, 'AAAA'], 8)] + commands
         for index, (title, command, timeout) in enumerate(commands):
             job.update(title)
             code, raw = request(job, command, timeout)
             job.sections.append((title, raw.splitlines() or ['Нет ответа.']))
             job.attachments[f'network-{index}.txt'] = raw
-            if code or 'status: NXDOMAIN' in raw or 'status: SERVFAIL' in raw:
+            if code or (command[0] == 'dig' and not re.search(r'\bstatus:\s+NOERROR\b', raw)):
                 job.incomplete = True
         job.result = ('Часть запросов не дала ответа. Откройте подробности.' if job.incomplete else
                       'Запросы выполнены. Ответы доступны по разделам.')
@@ -129,7 +140,13 @@ def target_job(target):
         job.attachments['mtr.json'] = raw
         rows = []
         try:
-            for hop in json.loads(raw)['report']['hubs']:
+            hops = json.loads(raw)['report']['hubs']
+            if not isinstance(hops, list) or not hops:
+                raise ValueError('Нет данных MTR.')
+            for hop in hops:
+                if not isinstance(hop, dict) or not hop.get('host'):
+                    code = 1
+                    continue
                 rows.append(f"Узел {hop.get('count', '?')}: {hop.get('host', '?')}. "
                     f"Потери: {hop.get('Loss%', '?')} процентов. Отправлено: {hop.get('Snt', '?')}. "
                     f"Средняя задержка: {hop.get('Avg', '?')} миллисекунд. Максимальная: {hop.get('Wrst', '?')}.")
@@ -145,33 +162,49 @@ def target_job(target):
 def network_job(job):
     job.update('Интерфейсы и адреса.')
     code, raw = request(job, ['ip', '-j', 'address'])
+    local, assigned = [], []
+    address_error = False
     try:
-        data = json.loads(raw) if code == 0 else []
-        assigned = addresses(data)
-    except (ValueError, KeyError, TypeError):
-        data, assigned = [], []
-    local = []
+        data = json.loads(raw) if code == 0 else None
+        if not isinstance(data, list):
+            raise ValueError
+    except ValueError:
+        data = []
+        address_error = True
     for nic in data:
-        if nic.get('ifname') == 'lo':
-            continue
-        flags = nic.get('flags', [])
-        local.append(nic['ifname'] + ': ' + ('соединение обнаружено' if 'LOWER_UP' in flags else 'нет подтверждения соединения'))
-    local += [f'{interface}: {address}' for interface, address, family in assigned]
-    routes = []
-    default = False
-    for flag in ('-4', '-6'):
-        code, raw = request(job, ['ip', flag, '-j', 'route'])
         try:
-            entries = json.loads(raw) if code == 0 else []
-            default = default or any(entry.get('dst') == 'default' for entry in entries)
-            routes += [f"{flag[1:]}: {entry.get('dst', '')}, через {entry.get('gateway', 'напрямую')}, {entry.get('dev', '')}"
-                       for entry in entries]
-        except (ValueError, TypeError):
-            pass
+            if nic['ifname'] == 'lo':
+                continue
+            flags = nic.get('flags', [])
+            local.append(nic['ifname'] + ': ' + ('соединение обнаружено' if 'LOWER_UP' in flags else 'нет подтверждения соединения'))
+            assigned.extend(addresses([nic]))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            address_error = True
+    if address_error:
+        local.append('Не удалось получить все сведения об адресах и интерфейсах.')
+    local += [f'{interface}: {address}' for interface, address, family in assigned]
+    families = {ipaddress.ip_address(value).version for _, value, _ in assigned}
+    routes = []
+    defaults = set()
+    route_errors = set()
+    for version in (4, 6):
+        code, raw = request(job, ['ip', f'-{version}', '-j', 'route'])
+        try:
+            entries = json.loads(raw) if code == 0 else None
+            if not isinstance(entries, list):
+                raise ValueError
+            for entry in entries:
+                if (entry['dst'] == 'default' and entry.get('type', 'unicast') == 'unicast'
+                        and 'linkdown' not in entry.get('flags', [])):
+                    defaults.add(version)
+                routes.append(f"IPv{version}: {entry['dst']}, через {entry.get('gateway', 'напрямую')}, {entry.get('dev', '')}")
+        except (ValueError, KeyError, TypeError):
+            route_errors.add(version)
+            routes.append(f'Не удалось получить все маршруты IPv{version}.')
     job.sections = [('Адреса и состояние интерфейсов', local or ['Сетевые устройства не найдены.']),
                     ('Маршруты IPv4 и IPv6', routes or ['Маршруты отсутствуют.'])]
     physical = []
-    inventory_missing = False
+    inventory_missing = address_error or bool(route_errors)
     try:
         interfaces = wired_interfaces()
     except OSError:
@@ -186,23 +219,34 @@ def network_job(job):
         _, raw = request(job, command, timeout=8)
         physical += raw.splitlines()
     job.sections.append(('Драйверы, физическая сеть и Wi-Fi', physical or ['Нет данных.']))
-    if not assigned or not default:
+    usable = families & defaults
+    if not usable:
         job.failed = True
-        job.result = 'Нет сетевого адреса.' if not assigned else 'Нет маршрута по умолчанию.'
+        job.incomplete = inventory_missing
+        if address_error or families & route_errors:
+            job.result = 'Не удалось проверить адреса и маршруты. Откройте подробности.'
+        else:
+            job.result = 'Нет подходящего сетевого адреса.' if not assigned else 'Нет маршрута по умолчанию для полученных адресов.'
         return
     job.update('Доступ по IP, DNS и HTTPS.')
-    ping4, _ = request(job, ['ping', '-4', '-n', '-c', '1', '-W', '2', '1.1.1.1'], timeout=5)
-    ping6, _ = request(job, ['ping', '-6', '-n', '-c', '1', '-W', '2', '2606:4700:4700::1111'], timeout=5)
+    ping_ok = False
+    for version, target in ((4, '1.1.1.1'), (6, '2606:4700:4700::1111')):
+        if version not in usable:
+            job.log(f'ICMP IPv{version} не проверялся. Адрес или маршрут не подтверждён.')
+            continue
+        code, _ = request(job, ['ping', f'-{version}', '-n', '-c', '1', '-W', '2', target], timeout=5)
+        ping_ok = ping_ok or code == 0
+        job.log(f'Ответ ICMP IPv{version}: ' + ('получен' if code == 0 else 'не получен'))
     dns, _ = request(job, ['getent', 'ahosts', 'example.com'])
     https, detail = request(job, ['curl', '-I', '--fail', '--silent', '--show-error', '--connect-timeout', '5',
                                   '--max-time', '10', 'https://example.com/'])
-    job.lines.extend(['Ответ ICMP IPv4: ' + ('получен' if ping4 == 0 else 'не получен'),
-                      'Ответ ICMP IPv6: ' + ('получен' if ping6 == 0 else 'не получен'),
-                      'DNS: ' + ('имя разрешено' if dns == 0 else 'нет ответа'),
+    job.lines.extend(['DNS: ' + ('имя разрешено' if dns == 0 else 'нет ответа'),
                       'HTTPS example.com: ' + ('соединение установлено' if https == 0 else 'не удалось'),
                       'ICMP может блокироваться. Результат относится к указанным адресам на момент проверки.'])
     job.sections.append(('Подробности HTTPS', detail.splitlines()))
-    job.failed = https != 0 and dns != 0 and ping4 != 0 and ping6 != 0
+    job.failed = https != 0 and dns != 0 and not ping_ok
     job.incomplete = https != 0 or dns != 0 or inventory_missing
     job.result = ('Сеть: DNS и HTTPS работают.' if https == 0 and dns == 0 else
                   'Внешнее соединение не подтверждено.' if job.failed else 'Сеть работает частично. Откройте подробности.')
+    if inventory_missing:
+        job.result += ' Сведения о сетевых устройствах или маршрутах неполные.'

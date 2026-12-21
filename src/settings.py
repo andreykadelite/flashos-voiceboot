@@ -9,8 +9,10 @@ VOICES = [
     ('anna', 'Анна, RHVoice'), ('yuriy', 'Юрий, RHVoice'),
     ('aleksandr', 'Александр, RHVoice'), ('espeak', 'eSpeak, резервный голос'),
 ]
+MENU_SCALES = (100, 125, 150, 200)
 DEFAULTS = {'voice': 'elena', 'rate': 100, 'pitch': 100, 'volume': 75,
-            'signals': True, 'progress_seconds': 30, 'pointer': dict(POINTER_DEFAULTS)}
+            'signals': True, 'progress_seconds': 30, 'pointer': dict(POINTER_DEFAULTS),
+            'menu_scale': 100, 'menu_contrast': False}
 
 
 class DurabilityError(OSError):
@@ -30,6 +32,10 @@ def validate(data):
             result[key] = max(low, min(high, data[key]))
     if type(data.get('signals')) is bool:
         result['signals'] = data['signals']
+    if type(data.get('menu_contrast')) is bool:
+        result['menu_contrast'] = data['menu_contrast']
+    if type(data.get('menu_scale')) is int and data['menu_scale'] in MENU_SCALES:
+        result['menu_scale'] = data['menu_scale']
     result['pointer'] = validate_pointer(data.get('pointer'))
     return result
 

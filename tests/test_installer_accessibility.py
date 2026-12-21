@@ -160,6 +160,61 @@ class WindowStateTests(unittest.TestCase):
         self.assertIsNone(self.window.selected())
         self.assertFalse(self.window.install.isEnabled())
 
+    def test_inventory_failure_clears_the_focused_snapshot_and_requires_reselection(self):
+        self.window.details.setFocus()
+        self.app.processEvents()
+        with patch.object(self.window, 'announce') as announce:
+            self.window.scan_failed('Ошибка опроса')
+            self.window.scan_failed('Ошибка опроса')
+            announce.assert_called_once()
+            self.assertIn('F5', announce.call_args.args[0])
+        self.assertNotIn(self.disks[0]['model'], self.window.details.toPlainText())
+        self.assertIsNone(self.window.selected())
+        for button in (self.window.install, self.window.format, self.window.verify, self.window.iso):
+            self.assertFalse(button.isEnabled())
+        self.window.scanned([])
+        self.assertIn('не найдены', self.window.drives.currentText())
+        self.window.scanned(self.disks[1:])
+        self.assertIsNone(self.window.selected())
+        self.window.drives.setCurrentIndex(1)
+        self.assertEqual(self.window.selected(), self.disks[1])
+
+    def test_failed_inventory_while_confirming_does_not_start_a_worker(self):
+        def lose_target():
+            self.window.scan_failed('Ошибка опроса')
+            return QDialog.Accepted
+        with patch.object(self.gui, 'is_admin', return_value=True), \
+                patch.object(self.gui.ConfirmErase, 'exec', side_effect=lose_target), \
+                patch.object(self.gui.QMessageBox, 'warning') as warning, \
+                patch.object(self.gui, 'JobThread') as worker:
+            self.window.start_action('format')
+            warning.assert_called_once()
+            worker.assert_not_called()
+        self.assertFalse(self.window.busy)
+
+    def test_narrow_window_stacks_actions_in_keyboard_order(self):
+        self.window.resize(460, 420)
+        self.app.processEvents()
+        for index, button in enumerate(self.window.action_buttons):
+            self.assertIs(self.window.actions_grid.itemAtPosition(index, 0).widget(), button)
+
+    def test_completed_background_scan_cancels_open_erase_dialog_on_disconnect(self):
+        dialog = ConfirmErase(self.disks[0], 'install', 'MBR', 'exFAT', self.window)
+        dialog.open()
+        self.app.processEvents()
+        self.assertIs(self.app.activeModalWidget(), dialog)
+        self.window.scanned(self.disks)
+        self.assertTrue(dialog.isVisible())
+        with patch.object(self.gui, 'inventory', return_value=self.disks[1:]) as inventory:
+            self.window.start_scan()
+            self.assertIsNotNone(self.window.scan)
+            self.assertTrue(self.window.scan.wait(5000))
+            self.app.processEvents()
+            inventory.assert_called_once()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(dialog.result(), QDialog.Rejected)
+        self.assertIsNone(self.window.selected())
+
     def test_background_inventory_keeps_combo_and_text_focus(self):
         self.window.details.setFocus()
         self.app.processEvents()
